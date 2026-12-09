@@ -38,35 +38,3 @@ export function createLabelSprite(
   sprite.scale.set(scaleX, scaleY, 1)
   return sprite
 }
-
-export function createDetailSprite(lines: string[], accent: number) {
-  const canvas = document.createElement('canvas')
-  canvas.width = 1024
-  canvas.height = 420
-  const context = canvas.getContext('2d')
-  if (!context) throw new Error('无法创建设备参数牌')
-  context.fillStyle = 'rgba(6, 18, 27, 0.97)'
-  context.fillRect(6, 6, 1012, 408)
-  context.strokeStyle = colorStyle(accent)
-  context.lineWidth = 8
-  context.strokeRect(7, 7, 1010, 406)
-  context.fillStyle = colorStyle(accent)
-  context.fillRect(8, 8, 18, 404)
-  context.textAlign = 'left'
-  context.textBaseline = 'middle'
-  lines.forEach((line, index) => {
-    context.fillStyle = index === 0 ? '#f2fbff' : index === 1 ? colorStyle(accent) : '#b7cbd4'
-    context.font = index === 0
-      ? '700 45px "PingFang SC", sans-serif'
-      : '500 29px "PingFang SC", ui-monospace, monospace'
-    context.fillText(line, 58, 55 + index * 65)
-  })
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.minFilter = THREE.LinearFilter
-  const material = new THREE.SpriteMaterial({ map: texture, depthWrite: false, depthTest: false })
-  const sprite = new THREE.Sprite(material)
-  sprite.scale.set(2.45, 1, 1)
-  sprite.renderOrder = 20
-  return sprite
-}

@@ -1,11 +1,10 @@
 import * as THREE from 'three'
 import type { CabinetAsset, CabinetDevice, CabinetState, DevicePortState } from '../types'
-import { createDetailSprite, createLabelSprite } from './labels'
+import { createLabelSprite } from './labels'
 
 interface DeviceVisual {
   group: THREE.Group
   selection: THREE.LineSegments
-  detail: THREE.Sprite
   extractionTarget: number
 }
 
@@ -112,12 +111,15 @@ export class CabinetModel {
     return this.doorTarget !== 0
   }
 
+  isDoorSettled() {
+    return Math.abs(this.doorPivot.rotation.y - this.doorTarget) < 0.025
+  }
+
   setExtractedDevice(deviceId: string | null, immediate = false) {
     this.devices.forEach((visual, id) => {
       const extracted = id === deviceId
       visual.extractionTarget = extracted ? 1 : 0
       visual.selection.visible = extracted
-      visual.detail.visible = extracted
       if (immediate) visual.group.position.z = extracted ? 1.02 : 0
     })
   }
@@ -134,11 +136,11 @@ export class CabinetModel {
     return (this.devices.get(deviceId)?.extractionTarget ?? 0) > 0
   }
 
-  getDeviceWorldPosition(deviceId: string) {
+  getDeviceWorldPosition(deviceId: string, extracted = false) {
     const visual = this.devices.get(deviceId)
     if (!visual) return null
     this.root.updateWorldMatrix(true, true)
-    return visual.group.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.15, 0.55))
+    return visual.group.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.15, 0.55 + (extracted ? 1.02 : 0)))
   }
 
   reset() {
@@ -300,23 +302,8 @@ export class CabinetModel {
     selection.visible = false
     group.add(selection)
 
-    const portSummary = device.ports.map((port) => {
-      const label = port.state === 'connected' ? '接通' : port.state === 'alarm' ? '告警' : '断开'
-      return `${port.label}:${label}`
-    })
-    const detail = createDetailSprite([
-      `${this.asset.id} · ${device.name}`,
-      `${device.unit}  |  ${device.powerConnected ? '电源已接通' : '电源未接通'}  |  ${device.state === 'fault' ? '设备故障' : device.state === 'offline' ? '设备离线' : '运行正常'}`,
-      `功耗 ${device.powerConsumption.toFixed(2)} kW  |  噪音 ${device.noise} dB`,
-      portSummary.slice(0, 2).join('   '),
-      portSummary.slice(2).join('   '),
-    ], color)
-    detail.position.set(0, 1.18, 1.05)
-    detail.visible = false
-    group.add(detail)
-
     this.root.add(group)
-    this.devices.set(device.id, { group, selection, detail, extractionTarget: 0 })
+    this.devices.set(device.id, { group, selection, extractionTarget: 0 })
   }
 
   private buildIndicators() {

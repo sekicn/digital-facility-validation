@@ -42,6 +42,12 @@ export class RoomRenderer {
   private readonly layers: EnvironmentLayers
   private readonly motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)')
   private cameraTransition: CameraTransition | null = null
+  private pendingDeviceFocus: {
+    model: CabinetModel
+    deviceId: string
+    target: THREE.Vector3
+    position: THREE.Vector3
+  } | null = null
   private pointerStart = { x: 0, y: 0 }
   private selectedCabinetId = ''
   private frameId = 0
@@ -109,6 +115,8 @@ export class RoomRenderer {
 
   setSelectedCabinet(cabinetId: string) {
     if (this.selectedCabinetId === cabinetId) return
+    this.pendingDeviceFocus = null
+    this.layers.setDetailFocus(false)
     this.showAllCabinets()
     this.models.get(this.selectedCabinetId)?.setSelected(false)
     this.models.get(cabinetId)?.setSelected(true)
@@ -117,6 +125,8 @@ export class RoomRenderer {
   }
 
   focusCabinet(cabinetId: string) {
+    this.pendingDeviceFocus = null
+    this.layers.setDetailFocus(false)
     this.showAllCabinets()
     const model = this.models.get(cabinetId)
     if (!model) return
@@ -127,14 +137,19 @@ export class RoomRenderer {
 
   focusDevice(cabinetId: string, deviceId: string) {
     const model = this.models.get(cabinetId)
-    const target = model?.getDeviceWorldPosition(deviceId)
+    const target = model?.getDeviceWorldPosition(deviceId, true)
     if (!model || !target) return
+    this.cameraTransition = null
+    this.layers.setDetailFocus(true)
     this.models.forEach((item, id) => { item.root.visible = id === cabinetId })
     model.setDoorOpen(true)
-    model.setExtractedDevice(deviceId)
-    const lookAt = target.clone().add(new THREE.Vector3(0, 0.42, 0.25))
-    const position = lookAt.clone().add(new THREE.Vector3(3.25, 2.15, 4.65))
-    this.moveCamera(position, lookAt)
+    model.setExtractedDevice(null)
+    this.pendingDeviceFocus = {
+      model,
+      deviceId,
+      target,
+      position: target.clone().add(new THREE.Vector3(0, 0.04, 4.25)),
+    }
   }
 
   toggleCabinetDoor(cabinetId: string) {
@@ -162,11 +177,14 @@ export class RoomRenderer {
   }
 
   resetModelState() {
+    this.pendingDeviceFocus = null
     this.models.forEach((model) => model.reset())
     this.layers.resetLayers()
   }
 
   resetView() {
+    this.pendingDeviceFocus = null
+    this.layers.setDetailFocus(false)
     this.showAllCabinets()
     this.moveCamera(initialCameraPosition, initialCameraTarget)
   }
@@ -352,6 +370,7 @@ export class RoomRenderer {
   }
 
   private readonly handleControlStart = () => {
+    this.pendingDeviceFocus = null
     this.cameraTransition = null
   }
 
@@ -408,6 +427,12 @@ export class RoomRenderer {
     this.lastFrameTime = time
     this.updateCamera(time)
     this.models.forEach((model) => model.update(delta, this.motionPreference.matches))
+    if (this.pendingDeviceFocus?.model.isDoorSettled()) {
+      const pending = this.pendingDeviceFocus
+      this.pendingDeviceFocus = null
+      pending.model.setExtractedDevice(pending.deviceId)
+      this.moveCamera(pending.position, pending.target)
+    }
     this.layers.update(time, delta, this.motionPreference.matches)
     this.controls.update()
     this.renderer.render(this.scene, this.camera)

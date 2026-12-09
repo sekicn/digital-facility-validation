@@ -2,9 +2,11 @@
 import { computed, ref } from 'vue'
 import AlarmPanel from './components/AlarmPanel.vue'
 import AssetPanel from './components/AssetPanel.vue'
+import DeviceInfoPanel from './components/DeviceInfoPanel.vue'
+import Device2DPanel from './components/Device2DPanel.vue'
 import RoomScene from './components/RoomScene.vue'
 import { cabinetAlarms } from './data/alarms'
-import { cabinetAssets } from './data/assets'
+import { cabinetAssets, deviceById } from './data/assets'
 import { useVerificationStore } from './stores/verification'
 import type { CabinetAlarm } from './types'
 
@@ -14,6 +16,7 @@ const focusToken = ref(0)
 const deviceFocusToken = ref(0)
 const resetToken = ref(0)
 const selectedDeviceId = ref('A-01-SV')
+const deviceDetailMode = ref(false)
 const presentationMode = ref(false)
 const lastAction = ref('验证状态已就绪')
 const acknowledgedIds = computed(
@@ -22,15 +25,20 @@ const acknowledgedIds = computed(
 const selectedAlarms = computed(
   () => cabinetAlarms.filter((alarm) => alarm.cabinetId === store.selectedCabinetId.value),
 )
+const selectedDevice = computed(
+  () => deviceById.get(selectedDeviceId.value) ?? cabinetAssets[0].devices[1],
+)
 
 function selectCabinet(cabinetId: string) {
   store.selectCabinet(cabinetId)
+  deviceDetailMode.value = false
   selectedDeviceId.value = `${cabinetId}-SV`
   lastAction.value = `已选择机柜 ${cabinetId}，资产详情已同步`
 }
 
 function locateAlarm(alarm: CabinetAlarm) {
   store.selectCabinet(alarm.cabinetId)
+  deviceDetailMode.value = false
   selectedDeviceId.value = alarm.cabinetId === 'B-04' ? 'B-04-ST' : `${alarm.cabinetId}-SV`
   focusToken.value += 1
   lastAction.value = `已定位 ${alarm.cabinetId} · ${alarm.title}`
@@ -39,12 +47,19 @@ function locateAlarm(alarm: CabinetAlarm) {
 function selectDevice(cabinetId: string, deviceId: string) {
   store.selectCabinet(cabinetId)
   selectedDeviceId.value = deviceId
+  deviceDetailMode.value = true
   deviceFocusToken.value += 1
   lastAction.value = `已在三维场景抽离 ${deviceId}，接口与电源状态已呈现`
 }
 
 function inspectDevice(deviceId: string) {
   selectDevice(store.selectedCabinetId.value, deviceId)
+}
+
+function closeDeviceDetail() {
+  deviceDetailMode.value = false
+  roomScene.value?.resetView()
+  lastAction.value = '已返回机房总览'
 }
 
 function acknowledgeAlarm(alarmId: string) {
@@ -76,6 +91,7 @@ async function resetView() {
 
 function resetValidationState() {
   store.resetValidationState()
+  deviceDetailMode.value = false
   selectedDeviceId.value = 'A-01-SV'
   resetToken.value += 1
   roomScene.value?.resetValidationView()
@@ -85,7 +101,7 @@ function resetValidationState() {
 
 <template>
   <a class="skip-link" href="#asset-details">跳至资产详情</a>
-  <div class="app-shell canvas-console" :class="{ 'presentation-mode': presentationMode }">
+  <div class="app-shell canvas-console" :class="{ 'presentation-mode': presentationMode, 'device-detail-mode': deviceDetailMode }">
     <RoomScene
       ref="roomScene"
       :selected-cabinet-id="store.selectedCabinetId.value"
@@ -128,14 +144,31 @@ function resetValidationState() {
       </section>
 
       <div class="workspace">
-        <AlarmPanel :key="resetToken" :alarms="cabinetAlarms" :selected-cabinet-id="store.selectedCabinetId.value" :acknowledged-ids="acknowledgedIds" @locate="locateAlarm" />
+        <AlarmPanel v-if="!deviceDetailMode" :key="resetToken" :alarms="cabinetAlarms" :selected-cabinet-id="store.selectedCabinetId.value" :acknowledged-ids="acknowledgedIds" @locate="locateAlarm" />
+        <DeviceInfoPanel
+          v-else
+          :cabinet="store.selectedCabinet.value"
+          :device="selectedDevice"
+          :alarms="selectedAlarms"
+          :acknowledged-ids="acknowledgedIds"
+          @back="closeDeviceDetail"
+          @acknowledge="acknowledgeAlarm"
+        />
         <AssetPanel
+          v-if="!deviceDetailMode"
           :cabinet="store.selectedCabinet.value"
           :alarms="selectedAlarms"
           :acknowledged-ids="acknowledgedIds"
           :selected-device-id="selectedDeviceId"
           @acknowledge="acknowledgeAlarm"
           @inspect-device="inspectDevice"
+        />
+        <Device2DPanel
+          v-else
+          :cabinet="store.selectedCabinet.value"
+          :device="selectedDevice"
+          @back="closeDeviceDetail"
+          @select-device="(deviceId) => selectDevice(store.selectedCabinetId.value, deviceId)"
         />
       </div>
     </main>

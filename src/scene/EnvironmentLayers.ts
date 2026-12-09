@@ -46,6 +46,8 @@ export class EnvironmentLayers {
   }
   private readonly flowParticles: FlowParticle[] = []
   private readonly linkVisuals: LinkVisual[] = []
+  private readonly layerStates = { ...defaultLayerStates }
+  private detailFocus = false
 
   constructor(scene: THREE.Scene, private readonly models: Map<string, CabinetModel>) {
     Object.values(this.groups).forEach((group) => scene.add(group))
@@ -59,12 +61,24 @@ export class EnvironmentLayers {
   }
 
   setLayer(layer: SceneLayer, visible: boolean) {
-    this.groups[layer].visible = visible
+    this.layerStates[layer] = visible
+    this.applyVisibility()
+  }
+
+  setDetailFocus(focused: boolean) {
+    this.detailFocus = focused
+    this.applyVisibility()
   }
 
   resetLayers() {
-    Object.entries(defaultLayerStates).forEach(([layer, visible]) => {
-      this.groups[layer as SceneLayer].visible = visible
+    Object.assign(this.layerStates, defaultLayerStates)
+    this.detailFocus = false
+    this.applyVisibility()
+  }
+
+  private applyVisibility() {
+    Object.entries(this.layerStates).forEach(([layer, visible]) => {
+      this.groups[layer as SceneLayer].visible = visible && !this.detailFocus
     })
   }
 
