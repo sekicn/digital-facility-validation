@@ -252,7 +252,7 @@ NODE_ENV=test node scripts/verify-import.mjs
 
 `npm run ci` 依次执行类型检查、legacy/studio 生产构建、Node 单元与 HTTP 集成测试、串行 Playwright E2E。补充脚本通过真实 UI 导入含来源的项目包，检查目标场景回读、待配置状态和发布阻断。截图及日志写入 `evidence/`。
 
-P0 的 24 项逐条证据见 [测试报告](docs/测试报告.md)。DCIM 增量最终 `npm run ci` 为 27 项单元/集成和 32 项 E2E 全通过（59/59），见 `evidence/final-ci-dcim.log`；双场景与编辑证据见 [体验审查](docs/DCIM体验审查.md)。P1 最终 `npm run ci` 为 52 项单元/集成和 38 项 E2E 全通过（90/90），见 `evidence/final-ci-p1.log` 与 [P1 验收报告](docs/P1验收报告.md)。早期 `evidence/final-ci.log` 与 `evidence/import-pending.log` 保留为 P0 基线记录。
+P0 的 24 项逐条证据见 [测试报告](docs/测试报告.md)。DCIM 增量最终 `npm run ci` 为 27 项单元/集成和 32 项 E2E 全通过（59/59），见 `evidence/final-ci-dcim.log`；双场景与编辑证据见 [体验审查](docs/DCIM体验审查.md)。P1 最终 `npm run ci` 为 52 项单元/集成和 38 项 E2E 全通过（90/90），见 `evidence/final-ci-p1.log` 与 [P1 验收报告](docs/P1验收报告.md)。PE 接管复核最终 `npm run ci` 为 52 项单元/集成和 40 项 E2E 全通过（92/92），原始日志与 1080p 截图随证据 ZIP 交付，见 [PE 验收报告](docs/PE验收报告.md)。早期 `evidence/final-ci.log` 与 `evidence/import-pending.log` 保留为 P0 基线记录。
 
 ## 存储与运行边界
 
