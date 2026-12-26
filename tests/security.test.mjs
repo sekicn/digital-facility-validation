@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import dns from 'node:dns/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -304,9 +306,21 @@ test('DNS 多地址与 IPv6 只按精确白名单连接并固定地址', async (
   await once(server, 'listening')
   t.after(() => { server.closeAllConnections(); server.close() })
   const port = server.address().port
-  const hostnameEndpoint = 'http://localhost:' + port + '/records'
+  // Some Linux hosts only resolve localhost to IPv4. Exercise both records in a fixed order.
+  const lookup = dns.lookup
+  const resolver = t.mock.method(dns, 'lookup', async (host, options) => {
+    if (host !== 'dual.test') return lookup(host, options)
+    assert.equal(options.all, true)
+    return [{ address: '::1', family: 6 }, { address: '127.0.0.1', family: 4 }]
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    resolver.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const hostnameEndpoint = 'http://dual.test:' + port + '/records'
   const literalEndpoint = 'http://[::1]:' + port + '/records'
-  const deniedEndpoint = 'http://localhost:' + port + '/denied'
+  const deniedEndpoint = 'http://dual.test:' + port + '/denied'
   const f = await appFixture(t, { REST_ALLOWLIST: JSON.stringify([
     { endpoint: hostnameEndpoint, mode: 'collection', addresses: ['::1', '127.0.0.1'] },
     { endpoint: literalEndpoint, mode: 'collection', addresses: ['::1'] },
@@ -470,7 +484,8 @@ test('AC16/17/19 导出全文件、bundle、Chrome 网络与 SSE 不泄露随机
   await editor.getByRole('button', { name: '加入场景', exact: true }).click()
   await editor.getByRole('button', { name: '数据绑定', exact: true }).click()
   await editor.screenshot({ path: 'evidence/security-editor.png' })
-  await editor.getByLabel('从设备目录绑定', { exact: true }).selectOption(device.json.id)
+  await editor.getByRole('combobox', { name: '从设备目录绑定', exact: true }).click()
+  await editor.getByRole('option', { name: '公开别名', exact: true }).click()
   assert.equal(await editor.getByLabel('外部设备 ID', { exact: true }).inputValue(), 'A')
   await editor.getByRole('button', { name: '保存', exact: true }).click()
   await editor.getByText(/已保存 · r/).waitFor()

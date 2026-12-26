@@ -85,9 +85,9 @@ try {
     importedRevision: diagnostic.draft.revision,
     storedSourceVersion: diagnostic.draft.bindings[0].sourceVersion,
   }))
-  const source = page.getByLabel('数据源')
+  const source = page.getByRole('combobox', { name: '数据源', exact: true })
   await source.waitFor()
-  assert.equal(await source.locator('option:checked').innerText(), '待配置凭证')
+  assert.equal(await source.inputValue(), '待配置凭证')
   await page.screenshot({ path: 'evidence/import-pending.png' })
   const imported = await (await page.request.get(importedWorkspace)).json()
   assert.equal(imported.draft.sceneId, importedResult.sceneId)
@@ -101,7 +101,7 @@ try {
   console.log(JSON.stringify({
     result: 'PASS',
     operation: '真实 UI 导入含来源的项目包，检查数据源并直接请求发布',
-    selectedSource: await source.locator('option:checked').innerText(),
+    selectedSource: await source.inputValue(),
     storedSourceVersion: imported.draft.bindings[0].sourceVersion,
     publishStatus: publish.status(),
     chrome: browser.version(),

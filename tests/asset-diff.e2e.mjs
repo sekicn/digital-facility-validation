@@ -58,5 +58,6 @@ test('P1-06 真实模型差异预览、选择性迁移与单次撤销', { timeou
   assert.deepEqual(workspace.draft.nodes.map((node) => node.assetVersionId), [v1, v1])
   const manifest = await page.request.get(`${base}/api/releases/${release.id}/manifest`, { headers: { cookie: releaseCookie, 'x-studio': '1' } })
   assert.deepEqual((await manifest.json()).nodes.map((node) => node.assetVersionId), [v1, v1])
+  await page.context().close()
   console.log('P1-06 双真实模型预览、选择性迁移、一次撤销与发布快照不变通过')
 })
