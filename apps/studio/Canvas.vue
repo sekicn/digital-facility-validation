@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Choice from './Choice.vue'
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { createEngine, type Engine } from '../../packages/scene-engine'
 import { layoutSelection, type LayoutOperation } from '../../packages/scene-engine/layout'
@@ -133,6 +134,15 @@ function saveBookmark() {
   const camera = currentCamera()
   if (camera) emit('bookmarkSave', camera)
 }
+function closeBookmarks(event: KeyboardEvent) {
+  const menu = event.currentTarget as HTMLDetailsElement
+  menu.open = false
+  menu.querySelector('summary')?.focus()
+}
+function leaveBookmarks(event: FocusEvent) {
+  const menu = event.currentTarget as HTMLDetailsElement
+  if (!menu.contains(event.relatedTarget as Node | null)) menu.open = false
+}
 function applyBookmark(bookmark: NonNullable<Scene['cameraBookmarks']>[number]) {
   engine?.applyCamera(bookmark)
   emit('notice', '已应用相机书签：' + bookmark.name)
@@ -195,7 +205,7 @@ defineExpose({ focus })
       <button title="默认视角" @click="engine?.reset()" :disabled="!!problem"><House /></button>
       <button title="记住视角" aria-label="记住视角" v-if="mode" @click="saveCamera" :disabled="!!problem"><Camera /></button>
       <button title="保存相机书签" aria-label="保存相机书签" v-if="mode" @click="saveBookmark" :disabled="!!problem"><BookmarkPlus /></button>
-      <details v-if="mode || bookmarks?.length" class="bookmarks">
+      <details v-if="mode || bookmarks?.length" class="bookmarks" @keydown.esc.stop="closeBookmarks" @focusout="leaveBookmarks">
         <summary title="相机书签">相机书签</summary>
         <div class="bookmark-list">
           <p v-if="!bookmarks?.length">尚未保存书签</p>
@@ -208,9 +218,7 @@ defineExpose({ focus })
     </div>
     <div v-if="mode && multiple" class="layout-tools">
       <span class="selection-summary">已选 {{ selectionIds.length }} 个对象</span>
-      <select v-model.number="layoutAxis" aria-label="布局轴">
-        <option v-for="(name, index) in axisNames" :key="name" :value="index">{{ name }} 轴</option>
-      </select>
+      <Choice label="布局轴" compact v-model="layoutAxis" :options="([0,1,2] as const).map(i=>({value:i,label:axisNames[i]+' 轴'}))"/>
       <button v-for="edge in ['min', 'center', 'max'] as const" :key="edge" :aria-label="`对齐 ${axisNames[layoutAxis]} ${edge === 'min' ? '最小' : edge === 'center' ? '中心' : '最大'}`" @click="layout({ type: 'align', axis: layoutAxis, edge })">
         {{ edge === 'min' ? '最小边' : edge === 'center' ? '中心' : '最大边' }}
       </button>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import MultiChoice from './MultiChoice.vue'
+import Choice from './Choice.vue'
 import { ref, computed, watch } from 'vue'
 import type { Asset, Model, Scene } from '../../packages/scene-contract'
 import Canvas from './Canvas.vue'
@@ -82,8 +84,8 @@ defineExpose({ open, close: () => dialog.value?.close() })
   <dialog ref="dialog" class="app-dialog asset-diff-dialog" aria-labelledby="asset-diff-title" @close="closed">
     <h2 id="asset-diff-title">模型版本差异</h2>
     <div class="row diff-selectors">
-      <label>来源版本<select aria-label="来源版本" v-model="from"><option v-for="version in sortedVersions" :key="version.id" :value="version.id">v{{version.version}} · {{version.name}}</option></select></label>
-      <label>目标版本<select aria-label="目标版本" v-model="to"><option v-for="version in sortedVersions" :key="version.id" :value="version.id">v{{version.version}} · {{version.name}}</option></select></label>
+      <Choice label="来源版本" v-model="from" :options="sortedVersions.map(v=>({value:v.id,label:'v'+v.version+' · '+v.name}))"/>
+      <Choice label="目标版本" v-model="to" :options="sortedVersions.map(v=>({value:v.id,label:'v'+v.version+' · '+v.name}))"/>
     </div>
     <p v-if="busy">正在比较模型版本…</p>
     <p v-if="error" role="alert">{{error}}</p>
@@ -103,7 +105,7 @@ defineExpose({ open, close: () => dialog.value?.close() })
       <section v-if="diff.migrationAllowed && candidates.length" class="migration-panel">
         <h3>迁移当前草稿对象</h3>
         <p>只修改当前草稿，命名版本和已发布快照保持不变。需要重新发布才会影响访客。</p>
-        <label v-for="candidate in candidates" :key="candidate.id" class="row"><input type="checkbox" :value="candidate.id" v-model="selected" />{{candidate.name}}</label>
+        <MultiChoice v-model="selected" label="迁移对象列表" :options="candidates" />
         <button class="primary" :disabled="busy || !selected.length" @click="migrate">迁移所选对象</button>
       </section>
       <p v-else-if="diff.migrationAllowed">当前草稿没有使用来源版本的对象。</p>

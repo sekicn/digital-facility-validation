@@ -52,7 +52,12 @@ test('P1-01 多选布局、单命令撤销与相机书签保存重载', { timeou
   let workspace = await (await page.request.get(base + '/api/manage/workspace')).json()
   assert.deepEqual(workspace.draft.nodes.map((node) => node.position[0]), [0, 4.5, 9])
 
-  await page.getByLabel('布局轴').selectOption('1')
+  const axis = page.getByRole('combobox', { name: '布局轴' })
+  await axis.click()
+  await axis.press('Escape')
+  assert.equal(await axis.getAttribute('aria-expanded'), 'false')
+  await axis.click()
+  await page.getByRole('option', { name: 'Y 轴' }).click()
   await press(page, '对齐 Y 最小')
   await press(page, '保存')
   await page.locator('header').filter({ hasText: '已保存 · r' }).waitFor()

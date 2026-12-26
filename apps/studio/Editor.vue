@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Choice from './Choice.vue'
 import { ref, computed, onMounted, watch, onBeforeUnmount } from 'vue'
 import {ancestors,reparent,tree} from '../../packages/scene-engine/tree'
 import {Eye,EyeOff,Lock,Unlock,MapPin,Folder,Settings2} from 'lucide-vue-next'
@@ -689,7 +690,7 @@ function duplicate() {
   selected.value=ids.get(n.id)!
 }
 function keys(e: KeyboardEvent) {
-  if (!doc.value || document.querySelector('dialog[open]')) return
+  if (!doc.value || document.querySelector('dialog[open]') || e.defaultPrevented || e.isComposing) return
   if (e.key === 'Escape') {
     if(document.fullscreenElement||document.querySelector('.dcim-shell.is-immersive'))return
     placing.value=false
@@ -799,15 +800,15 @@ onBeforeUnmount(() => {
     </dialog>
     <dialog ref="sourceDialog" class="app-dialog" aria-labelledby="source-title"><h2 id="source-title">数据源</h2>
       <label>名称<input maxlength="80" v-model.trim="sourceForm.label"/></label>
-      <label>协议<select aria-label="协议" v-model="sourceForm.protocol"><option value="rest">REST 轮询</option><option value="mqtt">MQTT 只读订阅</option><option value="sse">上游 SSE</option><option value="ws">上游 WebSocket</option></select></label>
+      <Choice label="协议" v-model="sourceForm.protocol" :options="[{value:'rest',label:'REST 轮询'},{value:'mqtt',label:'MQTT 只读订阅'},{value:'sse',label:'上游 SSE'},{value:'ws',label:'上游 WebSocket'}] as const"/>
       <label>已批准资源<input v-model.trim="sourceForm.endpoint" :placeholder="sourceForm.protocol==='mqtt'?'mqtt://127.0.0.1:1883/devices/{deviceId}/telemetry':'https://service.example/devices'"/></label>
-      <label>模式<select v-model="sourceForm.mode"><option value="collection">集合</option><option value="device" :disabled="!['rest','mqtt'].includes(sourceForm.protocol)">单设备 / MQTT 主题设备</option></select></label>
+      <Choice label="模式" v-model="sourceForm.mode" :options="[{value:'collection',label:'集合'},{value:'device',label:'单设备 / MQTT 主题设备',disabled:!['rest','mqtt'].includes(sourceForm.protocol)}] as const"/>
       <small v-if="sourceForm.protocol==='mqtt'">主题中的 {deviceId} 段映射外部设备 ID；Broker 只读用户名由部署白名单指定。</small>
       <label v-if="sourceForm.protocol==='rest'">轮询间隔（毫秒）<input type="number" min="2000" max="60000" step="100" v-model.number="sourceForm.period"/></label>
       <p v-else>服务端单连接只读接收 · 每设备最多 5 次/秒合并 · 浏览器统一使用发布 SSE。</p>
       <label class="row"><input type="checkbox" v-model="sourceForm.required"/>需要上游凭据</label>
       <button :disabled="busy" @click="action(addSource)">登记来源</button>
-      <label>已登记来源<select v-model="selectedSource"><option value="">选择来源</option><option v-for="s in sources" :key="s.id" :value="s.id">{{s.label}} · {{s.protocol.toUpperCase()}} · {{s.hasSecret?'凭据已存':s.requires_secret?'待配置凭证':'无需凭据'}}</option></select></label>
+      <Choice label="已登记来源" v-model="selectedSource" :options="[{value:'',label:'选择来源'},...sources.map(s=>({value:s.id,label:s.label+' · '+s.protocol.toUpperCase()+' · '+(s.hasSecret?'凭据已存':s.requires_secret?'待配置凭证':'无需凭据')}))]"/>
       <label>上游凭据<input type="password" autocomplete="off" v-model="secret"/></label>
       <button :disabled="busy||!selectedSource||!secret" @click="action(setSecret)">更新凭据</button>
       <p v-if="error" role="alert">{{error}}</p>
@@ -824,7 +825,7 @@ onBeforeUnmount(() => {
     <dialog ref="auditDialog" class="app-dialog audit-dialog" aria-labelledby="audit-title">
       <h2 id="audit-title">审计日志</h2>
       <p>仅 Owner 可见最近 50 条。角色、目标与 IP 均以摘要或部署 ID 展示，不记录令牌、密钥或原始 IP。</p>
-      <label>日志范围<select aria-label="日志范围" v-model="auditRelease"><option value="">管理审计</option><option v-for="release in releases" :key="release.id" :value="release.id">发布 {{release.id.slice(0,8)}} · 访问日志</option></select></label>
+      <Choice label="日志范围" v-model="auditRelease" :options="[{value:'',label:'管理审计'},...releases.map(r=>({value:r.id,label:'发布 '+r.id.slice(0,8)+' · 访问日志'}))]"/>
       <div class="audit-table-wrapper" tabindex="0" role="region" aria-labelledby="audit-caption">
         <table>
           <caption id="audit-caption">最近 50 条审计事件</caption>
@@ -839,7 +840,7 @@ onBeforeUnmount(() => {
       <p v-if="!auditEntries.length" class="empty">此范围暂无访问事件。</p>
       <div class="dialog-actions"><button @click="auditDialog?.close()">关闭</button></div>
     </dialog>
-    <dialog ref="entryPicker" class="app-dialog" aria-labelledby="entry-title"><h2 id="entry-title">选择 glTF 入口</h2><select v-model="entry"><option v-for="name in candidates" :key="name">{{name}}</option></select>
+    <dialog ref="entryPicker" class="app-dialog" aria-labelledby="entry-title"><h2 id="entry-title">选择 glTF 入口</h2><Choice label="选择 glTF 入口" compact v-model="entry" :options="candidates.map(name=>({label:name,value:name}))"/>
       <button @click="pendingFile&&action(()=>uploadFile(pendingFile!,entry,pendingRoot))">确认导入</button><button @click="entryPicker?.close()">取消</button></dialog>
     <div v-if="recovery" class="notice">此浏览器保存了未提交草稿。<button @click="recover">恢复草稿</button><button @click="clearDraft(recovery!.sceneId);recovery=undefined">丢弃</button></div>
     <div v-if="autoState==='版本冲突'" class="notice"><button @click="action(async()=>{compare=(await api<Workspace>('manage/workspace?scene='+doc!.sceneId)).draft})">比较服务器版本</button><button @click="action(()=>newScene(doc!.sceneId))">保留为新副本</button></div>
@@ -1010,9 +1011,8 @@ onBeforeUnmount(() => {
           </div>
           <template v-if="tab === '属性'">
             <label>实例名称<input v-model="current.name" maxlength="80" :disabled="locked"/></label>
-<label v-if="current.kind==='hotspot'">热点图标<select v-model="current.icon"><option value="dot">圆点</option><option value="diamond">菱形</option></select></label>
-<label v-if="current.kind!=='hotspot' && doc.nodes.some(n=>n.kind==='group')">所属分组<select :value="current.parentId??''" :disabled="locked" @change="moveTo(current,($event.target as HTMLSelectElement).value||null)">
-<option value="">场景根级</option><option v-for="g in doc.nodes.filter(n=>n.kind==='group'&&n!==current&&!parents(n).includes(current!))" :key="g.id" :value="g.id">{{g.name}}</option></select></label>
+<Choice v-if="current.kind==='hotspot'" label="热点图标" v-model="current.icon" :options="[{value:'dot',label:'圆点'},{value:'diamond',label:'菱形'}] as const"/>
+<Choice v-if="current.kind!=='hotspot' && doc.nodes.some(n=>n.kind==='group')" label="所属分组" :model-value="current.parentId??''" :disabled="locked" @update:model-value="moveTo(current,$event||null)" :options="[{value:'',label:'场景根级'},...doc.nodes.filter(n=>n.kind==='group'&&n!==current&&!parents(n).includes(current!)).map(n=>({value:n.id,label:n.name}))]"/>
             <h3 class="section"><SlidersHorizontal />变换</h3>
             <section v-for="(label, k) in groups" :key="k">
               <h3>{{ label }}</h3>
@@ -1037,8 +1037,8 @@ onBeforeUnmount(() => {
             <label v-if="current.kind==='hotspot'">继承模型设备 <input type="checkbox" v-model="current.inherit"/></label>
               <h3>{{ tab === '详情' ? '详情卡片' : bindingProtocol === 'rest' ? 'REST 数据绑定' : '实时数据绑定' }}</h3>
             <button v-if="isOwner" @click="sourceDialog?.showModal()">管理数据源</button>
-            <label v-if="presets.length">复用设备档案<select :value="-1" @change="reuse(Number(($event.target as HTMLSelectElement).value))"><option :value="-1">选择档案</option><option v-for="(p,i) in presets" :key="i" :value="i">{{p.name}}</option></select></label>
-            <template v-if="devices.length"><label for="device-catalog">从设备目录绑定</label><select id="device-catalog" :value="binding?.deviceInstanceId??''" @change="reuseDevice(($event.target as HTMLSelectElement).value)"><option value="">选择设备实例</option><option v-for="device in devices" :key="device.id" :value="device.id">{{device.displayAlias}}</option></select></template>
+            <Choice v-if="presets.length" label="复用设备档案" :model-value="-1" @update:model-value="reuse" :options="[{value:-1,label:'选择档案'},...presets.map((p,i)=>({label:p.name,value:i}))]"/>
+            <template v-if="devices.length"><Choice label="从设备目录绑定" :model-value="binding?.deviceInstanceId??''" @update:model-value="reuseDevice" :options="[{value:'',label:'选择设备实例'},...devices.map(d=>({value:d.id,label:d.displayAlias}))]"/></template>
             <p v-if="!source&&!binding">请先登记已批准来源。</p>
             <button v-else-if="!binding" @click="bind">绑定设备</button>
             <template v-else-if="binding">
@@ -1046,7 +1046,7 @@ onBeforeUnmount(() => {
                 ><label
                   >外部设备 ID<input v-model.trim="binding.externalDeviceId" placeholder="例如 A"
                 /></label>
-                <label>数据源<select v-model="binding.sourceVersion"><option :value="null">待配置凭证</option><option v-for="s in sources" :key="s.id" :value="s.id">{{s.label}}</option></select></label>
+                <Choice label="数据源" v-model="binding.sourceVersion" :options="[{value:null,label:'待配置凭证'},...sources.map(s=>({value:s.id,label:s.label}))]"/>
               <p>使用 JSON Pointer，集合留空表示根数组。其余路径相对于单条记录。</p>
                 <label v-for="(label, k) of paths" :key="k" v-show="k!=='itemsPath'||bindingMode!=='device'"
                   >{{ label }}<input v-model.trim="binding[k]" placeholder="/…"
@@ -1059,13 +1059,8 @@ onBeforeUnmount(() => {
                 ><label>单位<input v-model="binding.unit" /></label>
               </div>
               <div class="row">
-                <label
-                  >字段类型<select v-model="binding.valueType">
-                    <option value="number">数值</option>
-                    <option value="boolean">布尔</option>
-                    <option value="string">文本</option>
-                  </select></label
-                >
+                <Choice
+                   label="字段类型" v-model="binding.valueType" :options="[{value:'number',label:'数值'},{value:'boolean',label:'布尔'},{value:'string',label:'文本'}] as const"/>
                 <label v-if="binding.valueType === 'number'"
                   >越限 ≥<input type="number" step="any" v-model.number="binding.threshold"
                 /></label>
@@ -1082,14 +1077,14 @@ onBeforeUnmount(() => {
                 <fieldset v-for="(field,i) in binding.fields" :key="i">
                  <label>显示名<input v-model="field.label"/></label><label>JSON Pointer<input v-model="field.fieldPath"/></label>
                  <label>单位<input v-model="field.unit"/></label>
-                 <label>类型<select v-model="field.valueType"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option></select></label>
+                 <Choice label="类型" v-model="field.valueType" :options="[{value:'number',label:'数值'},{value:'boolean',label:'布尔'},{value:'string',label:'文本'}] as const"/>
                  <button @click="binding.fields?.splice(i,1)">移除字段</button>
                 </fieldset>
                 <button v-if="(binding.rules?.length??0)<8" @click="(binding.rules??=[]).push({op:'gte',operand:0,status:'warning'})">添加优先规则</button>
                 <fieldset v-for="(rule,i) in binding.rules" :key="i">
-                 <label>比较<select v-model="rule.op"><option value="eq">等于</option><option value="gt">大于</option><option value="gte">大于等于</option><option value="lt">小于</option><option value="lte">小于等于</option></select></label>
+                 <Choice label="比较" v-model="rule.op" :options="[{value:'eq',label:'等于'},{value:'gt',label:'大于'},{value:'gte',label:'大于等于'},{value:'lt',label:'小于'},{value:'lte',label:'小于等于'}] as const"/>
                  <label>比较值<input :type="binding.valueType==='number'?'number':'text'" :value="rule.operand" @change="rule.operand=binding.valueType==='number'?Number(($event.target as HTMLInputElement).value):binding.valueType==='boolean'?($event.target as HTMLInputElement).value==='true':($event.target as HTMLInputElement).value"/></label>
-                 <label>状态<select v-model="rule.status"><option value="warning">告警</option><option value="critical">越限</option></select></label>
+                 <Choice label="状态" v-model="rule.status" :options="[{value:'warning',label:'告警'},{value:'critical',label:'越限'}] as const"/>
                  <button @click="binding.rules?.splice(i,1)">移除规则</button>
                 </fieldset>
               </details>
