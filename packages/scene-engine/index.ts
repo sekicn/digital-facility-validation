@@ -162,6 +162,7 @@ export function createEngine(
       h = host.clientHeight
     if (!w || !h) return
     camera.aspect = w / h
+    camera.zoom = Math.min(1, camera.aspect / (3 / 2))
     camera.updateProjectionMatrix()
     renderer.setSize(w, h, false)
     draw()

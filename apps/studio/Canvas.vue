@@ -69,6 +69,11 @@ const callouts = computed(() => {
   }
   const width = host.value?.clientWidth ?? 0
   const gap = Math.min(230, Math.max(112, width * .075))
+  const hostBox = host.value?.getBoundingClientRect()
+  const toolbarBox = toolbar.value?.getBoundingClientRect()
+  const topGuard = (hostBox && toolbarBox && toolbarBox.top >= hostBox.top
+    ? toolbarBox.bottom - hostBox.top + 26
+    : 24) + gap * .48
   const result: {node: Model; x:number; y:number}[] = []
   const candidates = props.nodes.filter(node =>
     pins.value.has(node.id) && node.kind !== 'group' &&
@@ -76,7 +81,7 @@ const callouts = computed(() => {
   )
   for (const node of candidates.sort((a,b) => priority(a) - priority(b))) {
     const [x, y] = pins.value.get(node.id)!
-    if (y < 80 + gap * .48 || x < gap/2 || x > width-gap/2 || result.some(pin => Math.abs(pin.x-x) < gap && Math.abs(pin.y-y) < gap*.58)) continue
+    if (y < topGuard || x < gap/2 || x > width-gap/2 || result.some(pin => Math.abs(pin.x-x) < gap && Math.abs(pin.y-y) < gap*.58)) continue
     result.push({node,x,y})
     if (result.length === 5) break
   }

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { browserTest } from './browser.mjs'
+import sharp from 'sharp'
 import { createApp } from '../apps/server/index.mjs'
 import { startTest } from '../apps/test-api/index.mjs'
 
@@ -405,6 +406,45 @@ async function pageName(page, expected) {
   await page.waitForFunction((name) => document.querySelector('.title')?.value === name, expected)
 }
 
+test('PE 1280 编辑器计数、告警标题与选中浮签保持可读', { timeout: 90000 }, async t => {
+  const { login, newPage, put } = await fixture(t)
+  const editor = await login()
+  await editor.setViewportSize({ width: 1280, height: 720 })
+  await button(editor, '使用机房空间样板').click()
+  await editor.locator('footer').filter({ hasText: '已载入 26 / 26' }).waitFor()
+  const issues = await editor.evaluate(() => {
+    const heading = document.querySelector('.tree-panel > h2')
+    const count = heading?.querySelector('small')
+    const problems = []
+    if (!heading || !count) return ['缺少场景树计数']
+    const lineHeight = Number.parseFloat(getComputedStyle(count).lineHeight)
+    if (count.getBoundingClientRect().height > lineHeight + 1) problems.push('场景树计数换行')
+    if (heading.scrollWidth > heading.clientWidth + 1) problems.push('场景树标题横向溢出')
+    return problems
+  })
+  await editor.locator('.tree-row .node').first().click()
+  await button(editor, '数据绑定').click()
+  await bind(editor)
+  const viewer = await newPage()
+  await viewer.setViewportSize({ width: 1280, height: 720 })
+  await viewer.goto(await publish(editor))
+  await viewer.locator('footer').filter({ hasText: '已载入 26 / 26' }).waitFor()
+  await put({ temperature: 39.5 })
+  await viewer.locator('.dcim-detail .reading').filter({ hasText: '39.5' }).waitFor()
+  await settle(viewer)
+  issues.push(...await viewer.evaluate(() => {
+    const problems = []
+    const title = document.querySelector('.dcim-event-title span')
+    const callout = document.querySelector('.model-tag[aria-pressed="true"]')
+    if (!title || getComputedStyle(title).display === 'none') problems.push('告警标题不可见')
+    if (!callout) problems.push('选中对象的越限浮签不可见')
+    return problems
+  }))
+  await viewer.screenshot({ path: 'evidence/space-regression-1280.png' })
+  assert.deepEqual(issues, [])
+  await viewer.close()
+})
+
 test('PE 空间样板可修改、真实多指标绑定、巡航键盘和四尺寸发布回归', { timeout: 360000 }, async (t) => {
   const { login, newPage, put } = await fixture(t)
   const editor = await login()
@@ -463,11 +503,17 @@ test('PE 空间样板可修改、真实多指标绑定、巡航键盘和四尺�
         path:'/metrics/tankLevel', label:'缓冲罐液位', unit:'%', threshold:90, precision:0,
       })
     }
-    for (const [width, height] of [[1280,720],[1920,1080]]) {
+    for (const [width, height] of [[1280,720],[1440,900],[1920,1080]]) {
       await editor.setViewportSize({width,height})
       await settle(editor)
       await editor.screenshot({path:`evidence/space-${key}-editor-${width}.png`})
     }
+    await editor.setViewportSize({width:390,height:844})
+    await settle(editor)
+    assert.equal(await editor.evaluate(() => document.body.scrollWidth), 390)
+    await editor.locator('.narrow').waitFor()
+    await editor.screenshot({path:`evidence/space-${key}-editor-mobile-390.png`,fullPage:true})
+    await editor.setViewportSize({width:1920,height:1080})
     if (key === 'pump') {
       await editor.locator('.tree-row .node').filter({hasText:'循环泵 01'}).click()
       await button(editor, '数据绑定').click()
@@ -516,6 +562,44 @@ test('PE 空间样板可修改、真实多指标绑定、巡航键盘和四尺�
       await checkPresentationLayout(viewer, width, height)
       await viewer.screenshot({path:`evidence/space-${key}-${width}.png`})
     }
+    await viewer.setViewportSize({width:390,height:844})
+    await settle(viewer)
+    assert.equal(await viewer.evaluate(() => document.body.scrollWidth), 390)
+    assert.ok(await viewer.locator('.dcim-shell').evaluate(element => element.scrollHeight > element.clientHeight))
+    const mobileIssues = await viewer.evaluate(() => {
+      const problems = []
+      const title = document.querySelector('.dcim-title strong')
+      if (title && title.scrollWidth > title.clientWidth + 1) problems.push('手机场景标题被截断')
+      for (const label of document.querySelectorAll('.dcim-summary span')) {
+        const style = getComputedStyle(label)
+        if (label.getBoundingClientRect().height > Number.parseFloat(style.fontSize) * 2) problems.push('手机 KPI 标题换行：' + label.textContent)
+      }
+      const tools = document.querySelector('.dcim-main .tools')?.getBoundingClientRect()
+      for (const tag of document.querySelectorAll('.model-tag')) {
+        const box = tag.getBoundingClientRect()
+        if (tools && box.left < tools.right && box.right > tools.left && box.top < tools.bottom && box.bottom > tools.top)
+          problems.push('手机浮签被工具栏遮挡：' + tag.textContent)
+      }
+      return problems
+    })
+    const capture = await viewer.locator('.dcim-main > .viewport').screenshot()
+    const { data, info } = await sharp(capture).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    let edge = 0, samples = 0
+    for (let y = Math.floor(info.height * .35); y < info.height - 50; y++) {
+      for (const x of [0, 1, info.width - 2, info.width - 1]) {
+        const offset = (y * info.width + x) * info.channels
+        if ([0, 1, 2].some(channel => Math.abs(data[offset + channel] - [5, 14, 23][channel]) > 35)) edge++
+        samples++
+      }
+    }
+    if (edge / samples > .02) mobileIssues.push(`手机模型触及画布左右边缘：${(edge / samples * 100).toFixed(1)}%`)
+    await viewer.screenshot({path:`evidence/space-${key}-mobile-390.png`})
+    assert.deepEqual(mobileIssues, [])
+    await viewer.locator('.dcim-detail').scrollIntoViewIfNeeded()
+    await viewer.screenshot({path:`evidence/space-${key}-mobile-detail-390.png`})
+    await viewer.locator('.dcim-events').scrollIntoViewIfNeeded()
+    await viewer.screenshot({path:`evidence/space-${key}-mobile-events-390.png`})
+    await viewer.locator('.dcim-shell').evaluate(element => element.scrollTop = 0)
     await checkFrame(viewer, 1920, 1080)
     await viewer.getByText('相机书签', {exact:true}).click()
     await button(viewer, bookmark).click()

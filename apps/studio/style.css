@@ -2022,9 +2022,6 @@ pre {
   .dcim-event-title {
     padding-inline: 10px;
   }
-  .dcim-event-title span {
-    display: none;
-  }
 }
 @media (max-width: 1180px) {
   .dcim-brand > span,
@@ -2089,7 +2086,7 @@ pre {
   .dcim-main > .viewport {
     position: relative;
     order: -3;
-    height: 52vh;
+    height: 52dvh;
     min-height: 340px;
   }
   .dcim-main aside,

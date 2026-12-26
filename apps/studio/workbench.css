@@ -45,6 +45,16 @@
   border-radius: 5px;
   background: var(--panel-hover);
 }
+.tree-panel > h2 {
+  gap: 4px;
+}
+.tree-panel > h2 > small,
+.tree-panel > h2 > button {
+  flex: none;
+}
+.tree-panel > h2 > small {
+  white-space: nowrap;
+}
 .left .tile {
   background: #c6d4e4;
   border-radius: 9px;
