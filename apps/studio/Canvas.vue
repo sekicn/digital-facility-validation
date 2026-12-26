@@ -139,10 +139,16 @@ watch(() => [props.nodes, props.selected, props.selection, props.mode, snap.valu
 watch(
   () => [count.value, props.readings, props.selected, props.selection],
   () => {
-    for (const [id, r] of Object.entries(props.readings ?? {})) {
+    const entries = Object.entries(props.readings ?? {})
+    // Keep unconfigured models in the list and preserve explicit hotspots.
+    const hotspots = new Set(props.nodes.filter(node => node.kind === 'hotspot').map(node => node.id))
+    const visible = entries.length > 8
+      ? entries.filter(([id, reading]) => reading.quality !== 'unmapped' || id === props.selected || hotspots.has(id))
+      : entries
+    for (const [id, r] of visible) {
       engine?.mark(id, signalColor(r))
     }
-    engine?.density(Object.entries(props.readings??{}).map(([id,reading])=>({id,attention:reading.quality!=='live'||reading.status!=='normal',distance:0})))
+    engine?.density(visible.map(([id,reading])=>({id,attention:reading.quality!=='live'||reading.status!=='normal',distance:0})))
   },
   { deep: true },
 )

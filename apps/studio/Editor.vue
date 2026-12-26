@@ -828,6 +828,7 @@ onBeforeUnmount(() => {
         <template v-else><button :disabled="busy" @click="action(()=>toggleArchive(s.id,!s.archived))">{{s.archived?'恢复':'归档'}}</button><button :disabled="busy" @click="action(()=>softDeleteScene(s.id))">软删除</button></template>
       </div>
       <div class="row"><button @click="action(()=>template('room'))">使用机房模板</button><button @click="action(()=>template('pump'))">使用泵站模板</button></div>
+      <div class="row"><button :disabled="busy" @click="action(()=>template('room-space'))">使用机房空间样板</button><button :disabled="busy" @click="action(()=>template('pump-space'))">使用泵站空间样板</button></div>
       <h3>项目包</h3><a :href="'/api/manage/projects/'+doc.sceneId" download>导出已保存版本</a>
       <label>导入项目包<input aria-label="导入项目包" type="file" accept=".zip" @change="projectImport"/></label>
       <small>版本迁移仅注册 Scene v1，无旧版来源；更高版本请升级平台。</small>
@@ -1021,6 +1022,8 @@ onBeforeUnmount(() => {
             <p>模板提供可编辑的真实模型和合理布局，不包含虚构读数。</p>
             <button class="outline" :disabled="busy" aria-label="从机房模板开始" @click="action(()=>template('room'))"><Box/>使用机房模板</button>
             <button class="outline" :disabled="busy" aria-label="从泵站模板开始" @click="action(()=>template('pump'))"><Box/>使用泵站模板</button>
+            <button class="outline" :disabled="busy" @click="action(()=>template('room-space'))"><Box/>使用机房空间样板</button>
+            <button class="outline" :disabled="busy" @click="action(()=>template('pump-space'))"><Box/>使用泵站空间样板</button>
             <small>已有模型？使用左侧“导入模型”，再点击缩略图加入场景。</small>
           </div>
           <button v-else-if="doc.nodes.some(n=>n.kind!=='group'&&!n.bindingId)" class="outline guide-action" @click="configureFirst"><Database/>{{doc.bindings.length ? '配置下一台设备' : '配置首台设备'}}</button>
@@ -1029,7 +1032,7 @@ onBeforeUnmount(() => {
         </section>
         <template v-if="sceneSettings"><h2>场景环境</h2><template v-if="doc.environment">
 <label>背景色<input type="color" v-model="doc.environment.background"/></label>
-<label>显示网格 <input type="checkbox" v-model="doc.environment.grid"/></label>
+<label>显示网格与展示底景 <input type="checkbox" v-model="doc.environment.grid"/></label>
 <label>主光强度 · {{doc.environment.light.toFixed(1)}}<input type="range" min="0" max="5" step="0.1" v-model.number="doc.environment.light"/></label>
 </template><button v-else @click="doc.environment={grid:true,background:'#e9edf3',light:2.1}">编辑环境</button></template>
         <template v-else-if="current">

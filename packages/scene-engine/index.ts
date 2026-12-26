@@ -96,6 +96,7 @@ export function createEngine(
   floor.visible=presentation
   scene.add(floor,grid, light, ambient,fill,rim)
   const stage = presentation ? createStage() : undefined
+  let stageReady = false
   if (stage) {
     stage.visible = false
     scene.add(stage)
@@ -184,7 +185,9 @@ export function createEngine(
   function updateStage(){
     if(!presentation)return
     const box=sceneBounds()
-    if(box.isEmpty())return
+    stageReady = !box.isEmpty()
+    if(stage)stage.visible = stageReady && grid.visible
+    if(!stageReady)return
     const size=box.getSize(new T.Vector3())
     const center=box.getCenter(new T.Vector3())
     const span=Math.max(8,size.x,size.z)*1.8
@@ -193,7 +196,6 @@ export function createEngine(
       const diameter = Math.max(1, Math.hypot(size.x, size.z) * 1.85)
       stage.scale.set(diameter, diameter, 1)
       stage.position.set(center.x, box.min.y - .015, center.z)
-      stage.visible = true
       rim.position.set(center.x, box.max.y + 1, center.z - size.z)
     }
     floor.position.set(center.x,box.min.y-.035,center.z)
@@ -483,6 +485,8 @@ export function createEngine(
   }
   function environment(env?:Scene['environment']){
     grid.visible=env?.grid??true
+    floor.visible=presentation&&grid.visible
+    if(stage)stage.visible=stageReady&&grid.visible
     const color=new T.Color(env?.background??(presentation?0x050e17:0xe9edf3))
     scene.background=color
     scene.fog!.color.copy(color)
