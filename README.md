@@ -3,11 +3,12 @@
 本地 Owner、可选 Editor、多场景的只读 3D 监测平台。编辑器使用 Vue 3、TypeScript 和 Three.js 0.182.0，服务端使用 Fastify、SQLite 与私有文件存储；原固定机房保留为独立回归示例。
 
 - [正式 PRD 与 24 项验收定义](docs/PRD-v1.0.md)
-- [本轮实际测试报告与验收矩阵](docs/测试报告.md)
+- [PE 操作与实测边界](docs/PE验收报告.md)
+- [P0 测试报告与验收矩阵](docs/测试报告.md)
 - [Scene v1 JSON Schema](packages/scene-contract/scene.v1.schema.json)
 - [依赖与测试资产许可](docs/依赖许可.md)
 - [原机房示例说明](apps/legacy-room/README.md)
-- [产品成熟度、DCIM 审查与本轮实测](docs/DCIM体验审查.md)
+- [早期 DCIM 体验审查](docs/DCIM体验审查.md)
 - [P1 实际验收范围与证据](docs/P1验收报告.md)
 
 ## 当前能力
@@ -37,7 +38,7 @@ npm ci --no-audit --no-fund
 npm run build
 ```
 
-本轮实测使用 Node.js 22.24.0、npm 10.9.9、Chrome 159.0.8154.113。Node.js 24 不属于声明的受支持范围。
+PE 在 Linux 使用 Node.js 22.24.0、npm 10.9.9、Chrome 156.0.8078.47 和 SwiftShader 验证。Node.js 24 不属于声明的受支持范围。
 
 ## 本机快速启动
 
@@ -59,6 +60,16 @@ npm start
 
 打开 `http://127.0.0.1:8080/`，用同一管理密钥登录。原机房入口为 `http://127.0.0.1:8080/legacy-room/`。
 
+## PE 工作台和大屏
+
+- 左栏可按名称或标签筛选模型。点击模型缩略图加入场景，选中后在右栏调整位置、单位、阈值和字段。设备图标标记已关联的对象，数据质量以映射测试和发布页为准。
+- 点击下拉框或用 Tab 聚焦后键入筛选词，方向键选择，Enter 确认，Esc 关闭。迁移资产时可搜索对象，用空格切换复选框。清空搜索词可核对全部已选对象。
+- “测试映射”显示单次采样的时间、读数和质量。修改映射后重新测试。导入项目后须重新配置来源。保存前可撤销，出现版本冲突时先比较草稿或另存副本。
+- 发布页可点模型、浮签或异常条查看详情。未选中的普通未绑定模型仅保留状态点和列表项。画布最多同时显示五张浮签，优先保留选中和告警对象，重叠时可从列表访问。
+- 在编辑器保存相机书签后重新发布。展示工具栏可切换书签，点击“开始巡航”绕当前目标旋转，再点击暂停。拖动画布、滚轮缩放或切换对象会停止巡航。“减少动态”跟随系统初值，开启时关闭镜头惯性并停用巡航。
+- 画质按钮循环切换均衡、精细、流畅。均衡限制像素比上限为 1.25，精细使用 1.25 至 2，流畅使用 0.75 并关闭阴影。高面数场景可优先使用流畅和固定书签。
+- 实时计数仅包含有效期内的实时读数。失效后数值显示为 `—`。离线包保留采集时数值并显示“离线快照 · 非实时”。本机 fixture 的数据始终标明测试环境。
+
 ## DCIM 大屏快速演示
 
 以下步骤使用上述本地测试 API，所有读数都是真实 HTTP 响应；发布页会持续显示“测试环境 · 测试数据”。
@@ -67,7 +78,7 @@ npm start
 2. 点击“配置首台设备”与“绑定设备”。内置测试来源已预填设备 `A` 和集合映射；点击“测试映射”，确认返回 `24.1`。需要第二台时，选择另一对象，绑定后将外部设备 ID 改为 `B`。
 3. 保存后点击“预览”。对象列表支持方向键/Home/End，双击对象聚焦；`F` 或“全屏”切换展示。浏览器拒绝原生全屏时，页面会明确标记“全视口沉浸模式”，可退出或按 `Esc`。
 4. 打开“发布设置”确认有效期、对象/绑定数与公开范围，再确认发布；也可沿用顶栏“发布只读版”。复制完整分享链接到新窗口打开。
-5. 执行下方 `curl` 将 A 的温度改为 `41.8`，观察大读数、正常/异常摘要和底部事件条更新。双场景 1920×1080 实际画面见 `evidence/dcim-room-1920.png` 与 `evidence/dcim-pump-1920.png`。
+5. 执行下方 `curl` 将 A 的温度改为 `41.8`，观察大读数、正常/异常摘要和底部事件条更新。浏览器回归会在 `evidence/` 生成 `pe-room-*.png` 和 `pe-pump-*.png`。
 
 自登记客户来源不会自动套用测试设备映射；请按真实接口确认设备 ID、JSON Pointer、单位、阈值和有效期。更多取舍与限制见 [DCIM 体验审查](docs/DCIM体验审查.md)。
 
@@ -218,6 +229,14 @@ CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" NODE_E
 实测命令：`CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" NODE_ENV=test node --test tests/asset-diff.test.mjs tests/asset-diff.e2e.mjs`。
 
 ## 复测
+
+Linux 上安装 Chrome 和中文字体后，在项目根目录使用 Node 22 运行
+
+```bash
+export CHROME_BIN="$(command -v google-chrome)"
+npm run ci
+NODE_ENV=test node scripts/verify-import.mjs
+```
 
 macOS 本机 Chrome 示例：
 
