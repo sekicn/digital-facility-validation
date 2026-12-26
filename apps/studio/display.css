@@ -34,6 +34,7 @@
 .dcim-scene-label > small,
 .dcim-release-meta,
 .dcim-main .viewport > footer {
+  z-index: 5;
   font-size: var(--display-caption);
   color: #8caab7;
 }
@@ -50,17 +51,37 @@
 }
 .dcim-main .viewport > footer {
   pointer-events: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  right: auto;
+  color: #8caab7;
 }
-.dcim-main .viewport::after {
-  background: linear-gradient(90deg, #030b1159, transparent 28%, transparent 72%, #030b1159);
+.dcim-main .diagnostics-toggle {
+  pointer-events: auto;
+  min-height: 26px;
+  font-size: inherit;
+  color: inherit;
+  background: var(--dcim-panel);
+  border-color: var(--dcim-line);
+}
+.dcim-main .render-metrics {
+  position: absolute;
+  bottom: calc(100% + 5px);
+  left: 0;
+  width: max-content;
+  max-width: min(70vw, 620px);
+  padding: 8px 12px;
+  white-space: normal;
+  background: var(--dcim-panel);
+  border: 1px solid var(--dcim-line);
 }
 .dcim-main .dcim-objects {
   bottom: auto;
   max-height: calc(100% - 175px);
-  min-height: min(35%, 380px);
+  min-height: 0;
 }
 .dcim-panel-heading span,
 .dcim-objects .node,
@@ -71,6 +92,33 @@
 }
 .dcim-objects .node {
   min-height: 3.2em;
+}
+.dcim-objects .node small {
+  flex: none;
+}
+.dcim-other-label,
+.dcim-main .dcim-object-overview {
+  padding: 8px 12px;
+  color: #9bb8c5;
+  font-size: var(--display-caption);
+}
+.dcim-main .dcim-object-overview {
+  display: flex;
+  flex: none;
+  justify-content: space-between;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--dcim-line);
+  border-radius: 0;
+}
+.dcim-object-overview > span {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.dcim-object-overview svg {
+  width: 1em;
+  height: 1em;
 }
 .dcim-objects .node small,
 .dcim-legend,
@@ -163,6 +211,51 @@
   background: #812c40;
   color: #fff;
 }
+.dcim-events {
+  min-height: 60px;
+}
+.dcim-event-list {
+  display: block;
+  flex: 1;
+  max-height: 110px;
+}
+.dcim-event-list button {
+  display: grid;
+  grid-template-columns: minmax(6em, max-content) minmax(0, 1fr);
+  gap: 4px 16px;
+  text-align: left;
+  align-items: start;
+  width: 100%;
+  min-height: 54px;
+  white-space: normal;
+  padding: 9px 12px;
+  color: #e9f0f4;
+}
+.dcim-event-list button + button {
+  border-top: 1px solid var(--dcim-line);
+}
+.dcim-event-list .dcim-event-issues {
+  display: grid;
+  gap: 4px;
+  color: #f0d0a5;
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+.dcim-event-issue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 12px;
+}
+.dcim-event-issue[data-status='critical'] {
+  color: #ffa5ae;
+}
+.dcim-event-list .dcim-event-issue small {
+  max-width: none;
+  color: #dcc4ca;
+  font-size: var(--display-caption);
+  white-space: normal;
+}
 .dcim-main .model-tag {
   --signal: #a3b7c8;
   position: absolute;
@@ -226,7 +319,59 @@
     display: none;
   }
 }
+@media (min-width: 951px) {
+  .dcim-main.viewer {
+    --scene-left: 270px;
+    --scene-right: 340px;
+  }
+  .list-closed .dcim-main.viewer {
+    --scene-left: 20px;
+  }
+  .dcim-main > .viewport {
+    inset: 64px var(--scene-right) 148px var(--scene-left);
+    width: auto;
+    height: auto;
+    overflow: visible;
+  }
+  .dcim-main .viewport::after {
+    content: none;
+  }
+  .dcim-main .tools {
+    top: -49px;
+  }
+  .dcim-main .viewport > footer {
+    bottom: -144px;
+  }
+  .dcim-main .dcim-events {
+    right: var(--scene-right);
+    left: var(--scene-left);
+    bottom: 34px;
+  }
+  .dcim-main .dcim-scene-label {
+    top: 57px;
+    left: var(--scene-left);
+  }
+}
+@media (min-width: 951px) and (max-width: 1500px) {
+  .dcim-main.viewer {
+    --scene-left: 232px;
+    --scene-right: 300px;
+  }
+  .dcim-main .tools {
+    max-width: calc(100% - 8px);
+  }
+}
+@media (min-width: 951px) and (max-width: 1180px) {
+  .dcim-main.viewer {
+    --scene-left: 216px;
+    --scene-right: 280px;
+  }
+}
 @media (min-width: 2200px) {
+  .dcim-main.viewer {
+    --scene-left: 15vw;
+    --scene-right: 18vw;
+  }
   .dcim-header {
     min-height: 3.6vw;
   }
@@ -260,6 +405,14 @@
   .dcim-main .tools svg.lucide {
     width: 1vw;
     height: 1vw;
+  }
+}
+@media (max-width: 950px) {
+  .dcim-main .viewport > footer {
+    left: 12px;
+  }
+  .dcim-event-list button {
+    grid-template-columns: 1fr;
   }
 }
 @media (max-width: 900px) {

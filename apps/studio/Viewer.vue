@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { labels, unavailable, type Readings, type Reading } from '../../packages/data-contract'
+import { labels, matchedComparison, unavailable, type Readings, type Reading } from '../../packages/data-contract'
 import type { Manifest, Model } from '../../packages/scene-contract'
 import { api } from './api'
 import './display.css'
@@ -33,6 +33,8 @@ const fullscreen = ref(false)
 const displayMode = ref<'native' | 'immersive' | ''>('')
 const displayMessage = ref('')
 const listOpen = ref(true)
+const showAllObjects = ref(false)
+const showHint = ref(true)
 const now = ref(new Date())
 let stream: EventSource | undefined
 let disposed = false
@@ -52,7 +54,7 @@ const visibleNodes = computed(() => {
     return true
   })
 })
-const monitoredNodes = computed(() => visibleNodes.value.filter((node) => node.kind !== 'group'))
+const sceneObjects = computed(() => visibleNodes.value.filter((node) => node.kind !== 'group'))
 function bindingId(node?: Model) {
   if (!node || !doc.value) return null
   return node.bindingId ?? (node.inherit ? doc.value.nodes.find((parent) => parent.id === node.parentId)?.bindingId : null) ?? null
@@ -66,8 +68,10 @@ function readingFor(node?: Model): Reading {
   if (!bindingId(node)) return unavailable('unmapped')
   return values.value[node.id] ?? unavailable('loading')
 }
-const displayed = computed(() => Object.fromEntries(monitoredNodes.value.map(node => [node.id, readingFor(node)])))
-const captions = computed(() => Object.fromEntries(monitoredNodes.value.map(node => {
+const boundNodes = computed(() => sceneObjects.value.filter(node => bindingId(node)))
+const otherNodes = computed(() => visibleNodes.value.filter(node => node.kind === 'group' || !bindingId(node)))
+const displayed = computed(() => Object.fromEntries(sceneObjects.value.map(node => [node.id, readingFor(node)])))
+const captions = computed(() => Object.fromEntries(sceneObjects.value.map(node => {
   const card = cardFor(node)
   const value = format(readingFor(node).value, card?.precision)
   return [node.id, [value, card?.unit].join(' ').trim()]
@@ -79,28 +83,46 @@ function needsAttention(value: Reading) {
   return ['warning', 'critical'].includes(value.status) ||
     ['stale', 'offline', 'error', 'unauthorized', 'no_data'].includes(value.quality)
 }
-const attention = computed(() => monitoredNodes.value.flatMap(node => {
-  const primary = readingFor(node)
-  const issues: string[] = []
-  let alert = needsAttention(primary) ? primary : undefined
-  for (const [index, field] of (cardFor(node)?.fields ?? []).entries()) {
-    const value = primary.fields?.[index] ?? (primary.quality === 'live' ? unavailable('no_data') : undefined)
-    if (!value || !needsAttention(value)) continue
-    alert ??= value
-    issues.push(field.label + ' · ' + eventLabel(value))
-  }
-  if (!alert) return []
-  if (primary.reason) issues.push(primary.reason)
-  return [{ node, reading: alert, detail: issues.join('；') || labels[alert.quality] }]
-}))
-const summary = computed(() => {
-  const readings = monitoredNodes.value.map((node) => readingFor(node))
+function issueFor(value: Reading, field?: { label: string; unit: string; precision?: number }) {
+  const unit = field?.unit ?? ''
   return {
-    total: monitoredNodes.value.length,
-    live: readings.filter((reading) => reading.quality === 'live').length,
-    normal: readings.filter((reading) => reading.quality === 'live' && reading.status === 'normal').length,
+    label: field?.label ?? '主指标',
+    value,
+    measurement: matchedComparison(value, unit, field?.precision) ||
+      (value.value === null ? '—' : [format(value.value, field?.precision), unit].join(' ').trim()),
+    cause: [eventLabel(value), value.reason].filter(Boolean).join(' · '),
+  }
+}
+const attention = computed(() => {
+  const events = boundNodes.value.flatMap(node => {
+    const primary = readingFor(node)
+    const card = cardFor(node)
+    const issues = needsAttention(primary) ? [issueFor(primary, card)] : []
+    for (const [index, field] of (card?.fields ?? []).entries()) {
+      const value = primary.fields?.[index] ?? (primary.quality === 'live' ? unavailable('no_data') : undefined)
+      if (value && needsAttention(value)) issues.push(issueFor(value, field))
+    }
+    return issues.length ? [{ node, issues }] : []
+  })
+  return events.sort((a, b) =>
+    Number(b.issues.some(issue => issue.value.status === 'critical')) -
+    Number(a.issues.some(issue => issue.value.status === 'critical')))
+})
+const alertsByNode = computed(() => new Map(attention.value.map(event => [event.node.id, event.issues[0]])))
+const listedNodes = computed(() => [
+  ...attention.value.map(event => event.node),
+  ...boundNodes.value.filter(node => !alertsByNode.value.has(node.id)),
+  ...(showAllObjects.value ? otherNodes.value : []),
+])
+const summary = computed(() => {
+  const readings = boundNodes.value.map(node => ({ node, reading: readingFor(node) }))
+  return {
+    total: sceneObjects.value.length,
+    live: readings.filter(({ reading }) => reading.quality === 'live').length,
+    normal: readings.filter(({ node, reading }) =>
+      reading.quality === 'live' && reading.status === 'normal' && !alertsByNode.value.has(node.id)).length,
     attention: attention.value.length,
-    pending: readings.filter((reading) => reading.quality === 'unmapped').length,
+    pending: sceneObjects.value.length - boundNodes.value.length,
   }
 })
 const lastReceived = computed(() => {
@@ -119,17 +141,19 @@ function eventLabel(reading: Reading) {
 }
 function select(id: string, focus = false) {
   selected.value = id
+  if (otherNodes.value.some(node => node.id === id)) showAllObjects.value = true
   if (focus) canvas.value?.focus()
 }
 async function nodeKeys(event: KeyboardEvent, id: string) {
-  const index = visibleNodes.value.findIndex((node) => node.id === id)
+  const nodes = listedNodes.value
+  const index = nodes.findIndex((node) => node.id === id)
   const offset = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
   let next = index + offset
   if (event.key === 'Home') next = 0
-  if (event.key === 'End') next = visibleNodes.value.length - 1
+  if (event.key === 'End') next = nodes.length - 1
   if (!offset && !['Home', 'End'].includes(event.key)) return
   event.preventDefault()
-  const node = visibleNodes.value[Math.max(0, Math.min(visibleNodes.value.length - 1, next))]
+  const node = nodes[Math.max(0, Math.min(nodes.length - 1, next))]
   if (!node) return
   select(node.id)
   await nextTick()
@@ -251,7 +275,7 @@ onMounted(async () => {
     if(!manifestResponse.ok||!telemetryResponse.ok)throw Error('missing')
     doc.value=await manifestResponse.json()
     values.value=refreshReadings(await telemetryResponse.json(), Date.now(), true)
-    selected.value=visibleNodes.value[0]?.id??''
+    selected.value=(boundNodes.value[0] ?? visibleNodes.value[0])?.id??''
     message.value='离线快照 · 非实时'
    }catch{message.value='离线包缺少清单或读数'}
    return
@@ -261,7 +285,7 @@ onMounted(async () => {
   try {
     if (token) await api(prefix + 'session', 'POST', { token })
     doc.value = await api<Manifest>(prefix + 'manifest')
-    selected.value = visibleNodes.value[0]?.id ?? ''
+    selected.value = (boundNodes.value[0] ?? visibleNodes.value[0])?.id ?? ''
     if (!disposed) subscribe()
   } catch {
     message.value = '无法打开，请检查网络与分享权限'
@@ -310,14 +334,13 @@ onBeforeUnmount(() => {
     </header>
 
     <section class="dcim-summary" aria-label="场景运行摘要">
-      <div data-metric="total"><span><Boxes/>展示对象</span><strong>{{ summary.total }}</strong><small>当前可见</small></div>
-      <div data-metric="live"><span><Activity/>实时数据</span><strong>{{ summary.live }}</strong><small>有效期内的读数</small></div>
-      <div data-metric="normal"><span><CircleCheck/>业务正常</span><strong>{{ summary.normal }}</strong><small>实时且未越限</small></div>
-      <div data-metric="attention" :class="{ active: summary.attention }"><span><AlertTriangle/>越限 / 异常</span><strong>{{ summary.attention }}</strong><small>需关注对象</small></div>
-      <div data-metric="pending"><span><Unplug/>未绑定</span><strong>{{ summary.pending }}</strong><small>待配置来源</small></div>
+      <div data-metric="total"><span><Boxes/>监测设备</span><strong>{{ boundNodes.length }}</strong><small>已绑定数据源的对象</small></div>
+      <div data-metric="attention" :class="{ active: summary.attention }"><span><AlertTriangle/>异常设备</span><strong>{{ summary.attention }}</strong><small>越限或数据异常</small></div>
+      <div data-metric="normal"><span><CircleCheck/>业务正常</span><strong>{{ summary.normal }}</strong><small>主指标正常且无异常</small></div>
+      <div data-metric="live"><span><Activity/>主读数实时</span><strong>{{ summary.live }}</strong><small>按新鲜度统计，可含异常</small></div>
     </section>
 
-    <main class="viewer dcim-main">
+    <main class="viewer dcim-main" :style="{ background: doc.environment?.background ?? '#050e17' }">
       <Canvas
         ref="canvas"
         :key="doc.sceneId"
@@ -333,17 +356,18 @@ onBeforeUnmount(() => {
         :captions="captions"
         presentation
         @pick="select"
+        @interact="showHint = false"
       />
-      <div class="dcim-scene-label"><small>拖动旋转 · 滚轮缩放 · 双击聚焦 · F 全屏</small></div>
+      <div v-if="showHint" class="dcim-scene-label"><small>拖动旋转 · 滚轮缩放 · 双击聚焦 · F 全屏</small></div>
       <button class="dcim-list-toggle" :aria-label="listOpen ? '收起对象列表' : '展开对象列表'" :title="listOpen ? '收起对象列表' : '展开对象列表'" @click="listOpen = !listOpen">
         <PanelLeftClose v-if="listOpen" /><PanelLeftOpen v-else />
       </button>
       <aside v-if="listOpen" class="viewer-tree dcim-objects" aria-label="场景对象">
-        <div class="dcim-panel-heading"><span><List />设备与对象</span><small>{{ monitoredNodes.length }}</small></div>
+        <div class="dcim-panel-heading"><span><List />监测设备</span><small>{{ boundNodes.length }}</small></div>
         <div class="dcim-object-list" role="group" aria-label="选择场景对象">
+          <template v-for="(node, index) of listedNodes" :key="node.id">
+            <div v-if="index === boundNodes.length" class="dcim-other-label">其他对象</div>
           <button
-            v-for="node of visibleNodes"
-            :key="node.id"
             class="node"
             :data-node-id="node.id"
             :aria-pressed="selected === node.id"
@@ -351,17 +375,20 @@ onBeforeUnmount(() => {
             @dblclick="select(node.id, true)"
             @keydown="nodeKeys($event, node.id)"
           >
-            <span class="dcim-node-marker" :class="readingFor(node).status" :data-quality="readingFor(node).quality" />
+            <span class="dcim-node-marker" :class="(alertsByNode.get(node.id)?.value ?? readingFor(node)).status" :data-quality="(alertsByNode.get(node.id)?.value ?? readingFor(node)).quality" />
             <span class="node-label">{{ node.name }}</span>
-            <small>{{ labels[readingFor(node).quality] }}</small>
+            <small>{{ alertsByNode.has(node.id) ? '异常' : labels[readingFor(node).quality] }}</small>
           </button>
+          </template>
+          <p v-if="!boundNodes.length && !showAllObjects" class="dcim-empty">当前没有已绑定设备</p>
         </div>
-        <p v-if="!monitoredNodes.length" class="dcim-empty">此版本没有可见对象。请在编辑器中加入模型并重新发布。</p>
-        <div class="dcim-legend"><span><i data-state="live" />实时</span><span><i data-state="attention" />越限/异常</span><span><i data-state="unknown" />未知/未绑定</span></div>
+        <button v-if="otherNodes.length" class="dcim-object-overview" :aria-expanded="showAllObjects" @click="showAllObjects = !showAllObjects">
+          <span><Unplug />对象总览 · {{ summary.total }}</span><small data-metric="pending">未绑定 <strong>{{ summary.pending }}</strong></small>
+        </button>
       </aside>
 
       <aside class="viewer-details dcim-detail" aria-label="设备详情">
-        <div class="dcim-detail-kicker">对象详情 <span :class="reading.status">{{ statusLabel(reading) }}</span></div>
+        <div class="dcim-detail-kicker">对象详情 <span :class="reading.status">主指标 · {{ statusLabel(reading) }}</span></div>
         <h2><Box />{{ item?.name || '对象详情' }}</h2>
         <article :class="reading.status">
           <h3 v-if="card?.title && card.title !== item?.name">{{ card.title }}</h3>
@@ -377,7 +404,7 @@ onBeforeUnmount(() => {
               <dt>{{ field.label }}</dt>
               <dd>
                 <span>{{ format(reading.fields?.[index]?.value ?? null, field.precision) }} <small v-if="reading.fields?.[index]?.value != null">{{ field.unit }}</small></span>
-                <small>{{ labels[reading.fields?.[index]?.quality ?? (reading.quality==='live'?'no_data':reading.quality)] }}</small>
+                <small>{{ reading.fields?.[index] ? eventLabel(reading.fields[index]) : labels[reading.quality==='live'?'no_data':reading.quality] }}</small>
               </dd>
             </template>
           </dl>
@@ -393,10 +420,15 @@ onBeforeUnmount(() => {
         <div class="dcim-event-title"><AlertTriangle /><span>越限与数据质量</span><b>{{ attention.length }}</b></div>
         <div v-if="attention.length" class="dcim-event-list">
           <button v-for="event in attention" :key="event.node.id" @click="select(event.node.id, true)">
-            <span :class="event.reading.status">{{ eventLabel(event.reading) }}</span><strong>{{ event.node.name }}</strong><small :title="event.detail">{{ event.detail }}</small>
+            <strong>{{ event.node.name }}</strong>
+            <span class="dcim-event-issues">
+              <span v-for="(issue, index) in event.issues" :key="index" class="dcim-event-issue" :data-status="issue.value.status">
+                <span>{{ issue.label }} {{ issue.measurement }}</span><small>{{ issue.cause }}</small>
+              </span>
+            </span>
           </button>
         </div>
-        <p v-else>{{summary.live ? '当前未检测到越限或数据异常' : '当前没有实时读数'}}<span>·</span>未绑定对象单独计数</p>
+        <p v-else>{{ summary.live ? '当前未检测到越限或数据异常' : '当前没有实时读数' }}</p>
       </section>
       <div class="dcim-release-meta">发布版本 {{ doc.sceneVersionId?.slice(0,8) || '预览草稿' }}<span>最后接收 {{ lastReceived ? new Date(lastReceived).toLocaleTimeString('zh-CN', { hour12: false }) : '—' }}</span></div>
     </main>

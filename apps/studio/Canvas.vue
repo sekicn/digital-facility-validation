@@ -46,6 +46,7 @@ const emit = defineEmits<{
   bookmarkSave: [value: Scene['defaultCamera']]
   bookmarkDelete: [id: string]
   notice: [message: string]
+  interact: []
 }>()
 const metrics=ref({faces:0,calls:0,geometries:0,textures:0,lod:0,labels:0,attention:0,selected:false,instanced:0})
 const failures=ref(0)
@@ -56,6 +57,7 @@ const qualityNames = { eco: '流畅', balanced: '均衡', detail: '精细' } as 
 const motionQuery = matchMedia('(prefers-reduced-motion: reduce)')
 const reduceMotion = ref(motionQuery.matches)
 const cruise = ref(false)
+const diagnostics = ref(false)
 const pins = shallowRef(new Map<string, [number, number]>())
 const callouts = computed(() => {
   const readings = props.readings ?? {}
@@ -257,6 +259,10 @@ defineExpose({ focus, stopCruise })
   <section
     class="viewport"
     :style="{ backgroundColor: environment?.background || (presentation ? '#050e17' : '#e9edf3') }"
+    @pointerdown.once="emit('interact')"
+    @wheel.passive.once="emit('interact')"
+    @keydown.once="emit('interact')"
+    @click.once="emit('interact')"
   >
     <div class="render" ref="host" @pointerdown="stopCruise" @wheel.passive="stopCruise" />
     <template v-if="presentation && !problem">
@@ -321,7 +327,12 @@ defineExpose({ focus, stopCruise })
     <p v-if="problem || assetProblem" role="alert" class="problem">{{ problem || assetProblem }}</p>
     <p class="problem" v-if="placing">点击模型表面创建热点 · Esc 取消</p>
     <footer :data-geometries="metrics.geometries" :data-textures="metrics.textures" :data-lod-meshes="metrics.lod" :data-visible-labels="metrics.labels" :data-attention-labels="metrics.attention" :data-selected-label="metrics.selected" :data-instanced="metrics.instanced">
-      已载入 {{ count }} / {{ nodes.length }}　 ·　米 / Y 向上 · {{metrics.faces}} 面 · {{metrics.calls}} Draw Call · 失败 {{failures}} <span v-if="presentation"> · LOD {{metrics.lod}} · 标签 {{metrics.labels}} · 实例 {{metrics.instanced}}</span> <b v-if="metrics.calls>300||metrics.faces>300000">超过推荐预算</b>
+      <span>已载入 {{ count }} / {{ nodes.length }}</span>
+      <button v-if="presentation" class="diagnostics-toggle" :aria-expanded="diagnostics" @click="diagnostics = !diagnostics">渲染诊断<span v-if="failures"> · 失败 {{ failures }}</span></button>
+      <span v-if="!presentation || diagnostics" class="render-metrics">
+        {{ presentation ? '' : '　 ·　' }}米 / Y 向上 · {{metrics.faces}} 面 · {{metrics.calls}} Draw Call · 失败 {{failures}} <span v-if="presentation"> · LOD {{metrics.lod}} · 标签 {{metrics.labels}} · 实例 {{metrics.instanced}}</span>
+        <b v-if="metrics.calls>300||metrics.faces>300000">超过推荐预算</b>
+      </span>
     </footer>
   </section>
 </template>

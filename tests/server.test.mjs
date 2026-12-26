@@ -58,6 +58,18 @@ test('公开 Schema 对齐；JSON Pointer 转义、合法 0 / false、过期未�
   }
   assert.equal(mapRecord(null, null).quality, 'unmapped')
   assert.equal(mapRecord(null, b, 'x').quality, 'loading')
+  const sample = { json: [{ id: 0, v: 12, flow: 150 }], quality: 'live', receivedAt: new Date().toISOString() }
+  const config = { ...b, valueType: 'number', fields: [{ fieldPath: '/flow', valueType: 'number' }] }
+  const reading = mapRecord(sample, config, 'x')
+  assert.equal(reading.status, 'critical')
+  assert.deepEqual(reading.comparison, { op: 'gte', operand: 10 })
+  assert.equal(reading.fields[0].comparison, undefined)
+  const custom = mapRecord(sample, { ...config, rules: [
+    { op: 'lt', operand: 15, status: 'warning' },
+    { op: 'gte', operand: 10, status: 'critical' },
+  ] }, 'x')
+  assert.equal(custom.status, 'warning')
+  assert.deepEqual(custom.comparison, { op: 'lt', operand: 15 })
 })
 test('AC-20 默认禁止未登记目标，精确 IP、端口与路径，拒绝重定向、超限响应', async (t) => {
   for (const host of [

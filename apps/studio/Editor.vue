@@ -39,7 +39,7 @@ import {
 } from 'lucide-vue-next'
 import Canvas from './Canvas.vue'
 import type { Scene, Model, Asset, Binding } from '../../packages/scene-contract'
-import { labels, type Reading, type DeviceInstance } from '../../packages/data-contract'
+import { labels, matchedComparison, type Reading, type DeviceInstance } from '../../packages/data-contract'
 import type { Mode } from './gizmo'
 import { api } from './api'
 
@@ -1052,6 +1052,7 @@ onBeforeUnmount(() => {
               <Copy /></button
             ><button title="移除实例" @click="remove"><Trash2 /></button>
           </h2>
+          <div class="inspector-tabs">
           <div class="tabs">
             <button
               v-for="t in ['属性', '数据绑定', '详情']"
@@ -1061,6 +1062,11 @@ onBeforeUnmount(() => {
             >
               {{ t }}
             </button>
+          </div>
+          <div v-if="tab === '数据绑定'" class="mapping-identity">
+            <strong :title="current.name">{{ current.name }}</strong>
+            <span :title="binding?.externalDeviceId">{{ binding?.externalDeviceId ? '设备 ID · ' + binding.externalDeviceId : '未填写设备 ID' }}</span>
+          </div>
           </div>
           <template v-if="tab === '属性'">
             <label>实例名称<input v-model="current.name" maxlength="80" :disabled="locked"/></label>
@@ -1159,12 +1165,15 @@ onBeforeUnmount(() => {
               /></label>
               <p v-if="mappingIssue" id="mapping-issue" class="mapping-issue" role="status">{{ mappingIssue }}</p>
               <button class="primary mapping-test" :disabled="busy || !!mappingIssue" :aria-describedby="mappingIssue ? 'mapping-issue' : undefined" @click="action(testBinding)">测试映射</button>
-              <output v-if="result" class="mapping-result" :data-quality="result.quality">
+              <output v-if="result" class="mapping-result" :data-quality="result.quality" :data-status="result.status">
                 <small>单次测试 · {{ result.receivedAt ? new Date(result.receivedAt).toLocaleTimeString('zh-CN',{hour12:false}) : '—' }}</small>
-                <strong>{{ result.value ?? '—' }} <small v-if="result.value != null">{{ binding.unit }}</small></strong>
-                {{ result.quality==='live' ? '测试时为实时数据' : labels[result.quality] }}
-                {{result.status==='critical'?' · 越限':result.status==='warning'?' · 告警':result.status==='normal'?' · 正常':''}}
-                {{ result.reason }}
+                <span class="mapping-measurement">
+                  <strong>{{ result.value ?? '—' }} <small v-if="result.value != null">{{ binding.unit }}</small></strong>
+                  <b>{{ result.status==='critical'?'越限':result.status==='warning'?'告警':result.status==='normal'?'正常':labels[result.quality] }}</b>
+                </span>
+                <span v-if="result.comparison">{{ matchedComparison(result, binding.unit, binding.precision) }}</span>
+                <span v-else-if="binding.valueType === 'number' && !binding.rules?.length && Number.isFinite(binding.threshold)">越限阈值 ≥ {{ binding.threshold }} {{ binding.unit }}</span>
+                <small>{{ result.quality==='live' ? '测试时为实时数据' : result.reason }}</small>
                 <small v-if="result.diagnostics?.httpStatus">HTTP {{result.diagnostics.httpStatus}} · {{result.diagnostics.durationMs}} ms</small>
               </output>
               <div class="row mapping-actions">

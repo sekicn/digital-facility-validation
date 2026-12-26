@@ -60,7 +60,7 @@ export function createEngine(
     renderer.toneMapping=T.ACESFilmicToneMapping
     renderer.toneMappingExposure=1.12
     renderer.shadowMap.enabled=true
-    renderer.shadowMap.type=T.PCFSoftShadowMap
+    renderer.shadowMap.type=T.PCFShadowMap
   }
   renderer.domElement.setAttribute('aria-label', presentation?'三维数字孪生场景，可选择对象':'三维场景')
   renderer.domElement.setAttribute('role','img')
@@ -80,6 +80,8 @@ export function createEngine(
     light.castShadow=true
     light.shadow.mapSize.set(1024,1024)
     light.shadow.bias=-.0003
+    light.shadow.radius=2.25
+    light.shadow.intensity=.82
   }
   const grid = new T.GridHelper(80, 80, presentation?0x1c6973:0xa4afc1, presentation?0x123440:0xd3dae4)
   if(presentation)for(const material of [grid.material].flat()){material.transparent=true;material.opacity=.5}

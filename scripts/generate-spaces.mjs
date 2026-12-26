@@ -21,7 +21,15 @@ const teal = 0x089fba,
   amber = 0xffb02d
 const ice = 0xbcfaff,
   aqua = 0x34def5
+const supplyPaint = 0xad714d,
+  returnPaint = 0x397887,
+  motorPaint = 0x315a84,
+  motorFins = 0x456e93,
+  floorCoating = 0x545e67,
+  edgeCoating = 0x3d4755
 const metal = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.52, metalness: 0.22 })
+const paint = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.64, metalness: 0.04 })
+const floor = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 })
 const strip = new T.MeshStandardMaterial({
   vertexColors: true,
   roughness: 0.72,
@@ -29,12 +37,19 @@ const strip = new T.MeshStandardMaterial({
 })
 const batches = new Map([
   [metal, []],
+  [paint, []],
+  [floor, []],
   [strip, []],
 ])
+const finishes = new Map([
+  [supplyPaint, paint], [returnPaint, paint], [motorPaint, paint], [motorFins, paint],
+  [floorCoating, floor], [edgeCoating, floor],
+  [ice, strip], [aqua, strip],
+])
 
-// Bake local transforms and finish into vertex colours. Two primitives at most per asset.
+// Bake local transforms into vertex colours and batch geometry by finish.
 function part(geometry, color, x, y, z) {
-  const material = color === ice || color === aqua ? strip : metal
+  const material = finishes.get(color) ?? metal
   const tint = new T.Color(color)
   const vertices = geometry.getAttribute('position').count
   const colors = new T.BufferAttribute(new Float32Array(vertices * 3), 3)
@@ -106,7 +121,7 @@ function hall(pump) {
     for (let j = -5; j < 5; j++) {
       const boundary = i === -8 || j === -5
       box(
-        boundary ? 0x394b63 : pump ? 0x586675 : 0x506780,
+        pump ? (boundary ? edgeCoating : floorCoating) : (boundary ? 0x394b63 : 0x506780),
         i + 0.5,
         -0.012,
         j + 0.5,
@@ -190,9 +205,9 @@ function serverRack() {
   box(ice, -0.18, 2.37, 0.643, 0.3, 0.04, 0.014)
 }
 function tray() {
-  for (const offset of [-0.19, 0.19]) box(steel, 0, 0, offset, 13.9, 0.13, 0.045)
+  for (const offset of [-0.19, 0.19]) box(0x46596a, 0, 0, offset, 13.9, 0.13, 0.045)
   for (let i = -24; i <= 24; i++) box(graphite, i * 0.282, -0.039, 0, 0.062, 0.055, 0.39)
-  for (const z of [-0.105, 0, 0.105]) drum(z ? teal : amber, 0, 0.031, z, 0.044, 13.91, 'x', 8)
+  for (const z of [-0.105, 0, 0.105]) drum(z ? 0x356878 : 0x89724c, 0, 0.031, z, 0.044, 13.91, 'x', 8)
   for (const x of [-6.84, -1.24, 1.24, 6.84]) {
     box(graphite, x, -1.56, 0, 0.085, 3.12, 0.22)
     box(steel, x, -0.27, 0, 0.15, 0.33, 0.25)
@@ -234,25 +249,25 @@ function pumpUnit() {
   box(graphite, 0, 0.083, 0, 2.6, 0.166, 1.2)
   box(steel, 0, 0.18, 0, 2.56, 0.05, 1.16)
   box(ink, -0.03, 0.25, 0, 2.22, 0.09, 0.76)
-  drum(blue, -0.47, 0.74, 0, 0.428, 1.22, 'x', 24)
-  for (let i = 0; i < 14; i++) drum(0x327acb, -0.91 + i * 0.071, 0.74, 0, 0.466, 0.031, 'x')
+  drum(motorPaint, -0.47, 0.74, 0, 0.428, 1.22, 'x', 24)
+  for (let i = 0; i < 14; i++) drum(motorFins, -0.91 + i * 0.071, 0.74, 0, 0.466, 0.031, 'x')
   drum(ink, -1.1, 0.74, 0, 0.386, 0.053, 'x')
-  box(blue, -0.46, 1.17, 0, 0.39, 0.24, 0.48)
+  box(motorPaint, -0.46, 1.17, 0, 0.39, 0.24, 0.48)
   box(steel, -0.46, 1.3, 0, 0.42, 0.046, 0.51)
   drum(amber, 0.25, 0.74, 0, 0.228, 0.29, 'x')
-  drum(blue, 0.635, 0.74, 0, 0.502, 0.51, 'x', 24)
+  drum(motorPaint, 0.635, 0.74, 0, 0.502, 0.51, 'x', 24)
   drum(steel, 0.635, 1.25, 0, 0.16, 0.35)
-  drum(copper, 0.635, 1.4, 0, 0.243, 0.096)
+  drum(supplyPaint, 0.635, 1.4, 0, 0.243, 0.096)
   drum(steel, 1.02, 0.74, 0, 0.18, 0.26, 'x')
-  drum(teal, 1.16, 0.74, 0, 0.26, 0.08, 'x')
+  drum(returnPaint, 1.16, 0.74, 0, 0.26, 0.08, 'x')
 }
 function manifold() {
   for (const z of [-3, -1, 1, 3]) {
-    drum(teal, 2.24, 0.74, z, 0.18, 2.12, 'x')
-    drum(copper, 0.635, 1.73, z, 0.16, 0.56)
+    drum(returnPaint, 2.24, 0.74, z, 0.18, 2.12, 'x')
+    drum(supplyPaint, 0.635, 1.73, z, 0.16, 0.56)
     const bend = new T.TorusGeometry(0.38, 0.16, 12, 10, Math.PI / 2).rotateZ(Math.PI / 2)
-    part(bend, copper, 1.015, 2.01, z)
-    drum(copper, 3.21, 2.39, z, 0.16, 4.39, 'x')
+    part(bend, supplyPaint, 1.015, 2.01, z)
+    drum(supplyPaint, 3.21, 2.39, z, 0.16, 4.39, 'x')
     for (const [y, x] of [
       [0.74, 2.21],
       [2.39, 4.15],
@@ -265,8 +280,8 @@ function manifold() {
     }
   }
   for (const [x, y, color] of [
-    [3.3, 0.74, teal],
-    [5.4, 2.39, copper],
+    [3.3, 0.74, returnPaint],
+    [5.4, 2.39, supplyPaint],
   ]) {
     drum(color, x, y, -0.41, 0.31, 8.94, 'z', 24)
     for (const z of [-4, -2, 0, 2, 4]) {

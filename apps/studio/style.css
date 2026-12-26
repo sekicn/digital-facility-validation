@@ -1465,7 +1465,7 @@ pre {
   z-index: 3;
   display: grid;
   flex: none;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   min-height: 86px;
   border-bottom: 1px solid var(--dcim-line);
   background: linear-gradient(90deg, #08151f, #0a1a25 50%, #08151f);
@@ -2078,7 +2078,7 @@ pre {
     flex: 1;
   }
   .dcim-summary {
-    grid-template-columns: repeat(5, minmax(90px, 1fr));
+    grid-template-columns: repeat(4, minmax(90px, 1fr));
     overflow-x: auto;
   }
   .dcim-main.viewer {

@@ -18,6 +18,17 @@ export interface Reading {
   receivedAt: string | null
   sourceSequence: number | null
   reason: string
+  comparison?: { op: 'eq' | 'gt' | 'gte' | 'lt' | 'lte'; operand: number | string | boolean }
+}
+const operators = { eq: '=', gt: '>', gte: '≥', lt: '<', lte: '≤' }
+export function matchedComparison(reading: Reading, unit = '', precision?: number) {
+  if (reading.quality !== 'live' || reading.value === null || !reading.comparison) return ''
+  const { op, operand } = reading.comparison
+  const display = (value: number | string | boolean) => {
+    const fixed = typeof value === 'number' && precision !== undefined ? value.toFixed(precision) : String(value)
+    return typeof value === 'number' ? [Number(fixed) === value ? fixed : value, unit].filter(part => part !== '').join(' ') : fixed
+  }
+  return `${display(reading.value)} ${operators[op]} ${display(operand)}`
 }
 export type Readings = Record<string, Reading>
 import type { Binding } from '../scene-contract'

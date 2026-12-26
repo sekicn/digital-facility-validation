@@ -65,6 +65,7 @@ function mapField(sample, b, source, now) {
   const age = now - Date.parse(observedAt ?? receivedAt)
   if (age > b.maxAgeSeconds * 1000 || age < -5000)
     return { ...bad('stale', '数据时间无效或过期'), observedAt }
+  const match = matchRule(value,b)
   return {
     ...base,
     quality: 'live',
@@ -72,17 +73,22 @@ function mapField(sample, b, source, now) {
     reason: '',
     observedAt,
     value,
-    status: statusFor(value,b),
+    status: match?.status ?? 'normal',
+    ...(match && { comparison: { op: match.op, operand: match.operand } }),
   }
 }
-function statusFor(value,b){
- if(!b.rules?.length)return typeof value==='number'&&value>=b.threshold?'critical':'normal'
- for(const {op,operand,status} of b.rules){
-  if(op==='eq'&&value===operand)return status
-  if(typeof value!=='number'||typeof operand!=='number')continue
-  if((op==='gt'&&value>operand)||(op==='gte'&&value>=operand)||(op==='lt'&&value<operand)||(op==='lte'&&value<=operand))return status
+function matchRule(value,b){
+ if(!b.rules?.length){
+  if(typeof value==='number'&&Number.isFinite(b.threshold)&&value>=b.threshold)
+   return {op:'gte',operand:b.threshold,status:'critical'}
+  return
  }
- return 'normal'
+ for(const rule of b.rules){
+  const {op,operand}=rule
+  if(op==='eq'&&value===operand)return rule
+  if(typeof value!=='number'||typeof operand!=='number')continue
+  if((op==='gt'&&value>operand)||(op==='gte'&&value>=operand)||(op==='lt'&&value<operand)||(op==='lte'&&value<=operand))return rule
+ }
 }
 function checkDepth(value, depth = 0) {
   if (depth > 24) throw Error()
