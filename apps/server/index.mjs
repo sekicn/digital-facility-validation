@@ -64,7 +64,11 @@ export async function createApp(env = process.env) {
   const archive=env.archive??createArchiveFromEnv(env)
   const hub=createScheduler({store,policy,box,testUrl:url,testKey:env.TEST_KEY,testPeriod,audit:store.audit})
   const previews=new Map()
-  const app = Fastify({ bodyLimit: 256 * 1024, requestTimeout: 15000 })
+  const app = Fastify({
+    bodyLimit: 256 * 1024,
+    requestTimeout: 15000,
+    forceCloseConnections: process.env.NODE_ENV === 'test',
+  })
   const sessions = new Map()
   await app.register(cookie)
   await app.register(limit, { max: 240, timeWindow: 60000 })

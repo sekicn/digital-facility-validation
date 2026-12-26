@@ -93,7 +93,11 @@ function signalColor(reading: Readings[string]) {
 function configureView() {
   engine?.configureView(quality.value,reduceMotion.value,cruise.value)
 }
-function stopCruise() { cruise.value = false }
+function stopCruise() {
+  const stopped = cruise.value
+  cruise.value = false
+  return stopped
+}
 function motionChanged() {
   reduceMotion.value = motionQuery.matches
   stopCruise()
@@ -247,10 +251,13 @@ function top() {
   camera.position.copy(controls.target).add(new Vector3(0, 12, 0.001))
   controls.update()
 }
-defineExpose({ focus })
+defineExpose({ focus, stopCruise })
 </script>
 <template>
-  <section class="viewport">
+  <section
+    class="viewport"
+    :style="{ backgroundColor: environment?.background || (presentation ? '#050e17' : '#e9edf3') }"
+  >
     <div class="render" ref="host" @pointerdown="stopCruise" @wheel.passive="stopCruise" />
     <template v-if="presentation && !problem">
       <button v-for="{node,x,y} of callouts" :key="node.id"

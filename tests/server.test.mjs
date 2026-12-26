@@ -10,7 +10,7 @@ import { openStore } from '../apps/server/store.mjs'
 import { approved, fetchCollection, pointer, mapRecord } from '../apps/server/telemetry.mjs'
 import { startTest } from '../apps/test-api/index.mjs'
 import { valid, external } from '../packages/test-fixtures/generate.mjs'
-import { refreshReadings } from '../apps/studio/readings.ts'
+import { disconnectReadings, refreshReadings } from '../apps/studio/readings.ts'
 import { schema } from '../packages/scene-contract/index.ts'
 
 test('公开 Schema 对齐；JSON Pointer 转义、合法 0 / false、过期未知及无映射', () => {
@@ -45,6 +45,13 @@ test('公开 Schema 对齐；JSON Pointer 转义、合法 0 / false、过期未�
     assert.equal(captured.value, v)
     assert.equal(captured.quality, 'stale')
     assert.equal(captured.fields[0].status, 'unknown')
+    const disconnected = disconnectReadings(values).A
+    assert.equal(disconnected.quality, 'offline')
+    assert.equal(disconnected.status, 'unknown')
+    assert.equal(disconnected.value, null)
+    assert.equal(disconnected.receivedAt, reading.receivedAt)
+    assert.equal(disconnected.observedAt, reading.observedAt)
+    assert.equal(disconnected.fields, undefined)
     const old = mapRecord(sample, config, 'x', Date.now() + 6000)
     assert.equal(old.quality, 'stale')
     assert.equal(old.status, 'unknown')

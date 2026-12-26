@@ -194,7 +194,8 @@ textarea {
 }
 input::placeholder,
 textarea::placeholder {
-  color: var(--subtle);
+  color: var(--muted);
+  opacity: 1;
 }
 input:hover,
 select:hover,

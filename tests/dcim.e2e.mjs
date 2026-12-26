@@ -38,15 +38,15 @@ async function fixture(t) {
     await page.waitForSelector('main')
     return page
   }
-  async function put(patch) {
-    const response = await fetch(upstream.url + '/__test__/devices/A', {
+  async function put(patch, id = 'A') {
+    const response = await fetch(upstream.url + '/__test__/devices/' + id, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     })
     assert.equal(response.status, 200)
   }
-  return { base, newPage, login, put }
+  return { base, newPage, login, put, dropConnections: () => app.server.closeAllConnections() }
 }
 
 async function createTemplate(page, key, direct = false) {
@@ -60,6 +60,13 @@ async function createTemplate(page, key, direct = false) {
   await settle(page)
 }
 
+async function assertMappingLive(page) {
+  await page.locator('output, .notice[role="alert"]').first().waitFor()
+  const output = page.locator('output')
+  if (!await output.count()) throw Error(await page.locator('.notice[role="alert"]').innerText())
+  assert.equal(await output.getAttribute('data-quality'), 'live', await output.innerText())
+}
+
 async function bind(page, externalId = 'A') {
   await button(page, '绑定设备').click()
   if (externalId !== 'A') {
@@ -67,7 +74,30 @@ async function bind(page, externalId = 'A') {
     await page.keyboard.press('Tab')
   }
   await button(page, '测试映射').click()
-  await page.locator('output').filter({ hasText: '实时' }).waitFor()
+  await assertMappingLive(page)
+}
+
+async function configureMetric(page, metric) {
+  const fill = async (label, value) => {
+    await page.getByLabel(label, { exact: true }).fill(String(value))
+    await page.keyboard.press('Tab')
+  }
+  await fill('读数字段路径', metric.path)
+  await fill('字段标签', metric.label)
+  await fill('单位', metric.unit)
+  await fill('越限 ≥', metric.threshold)
+  const details = page.locator('.right details').filter({ hasText: '详情布局与状态规则' })
+  if (await details.getAttribute('open') === null) await details.locator('summary').click()
+  await fill('数值小数位', metric.precision ?? 1)
+  if (metric.supplement) {
+    await button(page, '添加字段').click()
+    const field = page.locator('.right fieldset').filter({ hasText: 'JSON Pointer' }).last()
+    await field.getByLabel('显示名', { exact: true }).fill(metric.supplement.label)
+    await field.getByLabel('JSON Pointer', { exact: true }).fill(metric.supplement.path)
+    await field.getByLabel('单位', { exact: true }).fill(metric.supplement.unit)
+  }
+  await button(page, '测试映射').click()
+  await assertMappingLive(page)
 }
 
 async function publish(page) {
@@ -89,12 +119,59 @@ async function checkFrame(page, width, height) {
   assert.deepEqual(shell && { width: shell.width, height: shell.height }, { width, height })
 }
 
+async function checkPresentationLayout(page, width, height) {
+  await checkFrame(page, width, height)
+  const problems = await page.evaluate(() => {
+    const rect = (selector) => document.querySelector(selector)?.getBoundingClientRect()
+    const intersects = (a, b) =>
+      !!a && !!b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+    const main = rect('.dcim-main')
+    const detail = rect('.dcim-detail')
+    const events = rect('.dcim-events')
+    const objects = rect('.dcim-objects')
+    const kpis = [...document.querySelectorAll('.dcim-summary > div')].map((node) => node.getBoundingClientRect())
+    const issues = []
+    if (!main || !detail || !events || !objects) return ['缺少大屏关键区域']
+    if (intersects(detail, events)) issues.push('详情与告警区域重叠')
+    if (intersects(objects, events)) issues.push('对象列表与告警区域重叠')
+    if (intersects(objects, detail)) issues.push('对象列表与详情重叠')
+    if (kpis.some((box, index) => kpis.slice(index + 1).some((other) => intersects(box, other))))
+      issues.push('KPI 区域重叠')
+    for (const [name, box] of [['详情', detail], ['告警', events], ['对象列表', objects]]) {
+      if (box.left < main.left || box.right > main.right || box.top < main.top || box.bottom > main.bottom)
+        issues.push(name + '超出画布边界')
+    }
+    for (const selector of ['.dcim-summary', '.dcim-detail', '.dcim-events', '.dcim-objects']) {
+      const element = document.querySelector(selector)
+      if (element && element.scrollWidth > element.clientWidth + 1) issues.push(selector + '横向溢出')
+    }
+    return issues
+  })
+  assert.deepEqual(problems, [], `${width}x${height} 大屏布局`)
+}
+
 test('首项目指引直接创建模板，并为内置测试来源提供可验证的映射默认值', { timeout: 90000 }, async (t) => {
   const { login } = await fixture(t)
   const page = await login()
   await page.getByRole('navigation', { name: '项目交付步骤' }).waitFor()
   await page.getByText('从模板开始，或导入自己的 GLB', { exact: false }).waitFor()
   await page.screenshot({ path: 'evidence/dcim-onboarding.png' })
+  const placeholderContrast = await page.getByLabel('搜索对象', { exact: true }).evaluate((input) => {
+    const luminance = (color) => {
+      const channels = color.match(/[\d.]+/g).slice(0, 3).map((value) => Number(value) / 255)
+      const linear = channels.map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+      return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
+    }
+    const text = luminance(getComputedStyle(input, '::placeholder').color)
+    const background = luminance(getComputedStyle(input.closest('.search')).backgroundColor)
+    return (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05)
+  })
+  assert.ok(placeholderContrast >= 4.5, `placeholder 对比度 ${placeholderContrast}`)
+  for (const [width, height] of [[1280, 720], [1920, 1080]]) {
+    await page.setViewportSize({ width, height })
+    await settle(page)
+    await page.screenshot({ path: `evidence/space-editor-empty-${width}.png` })
+  }
   await createTemplate(page, 'room', true)
   await button(page, '配置首台设备').click()
   await bind(page)
@@ -123,11 +200,24 @@ test('首项目指引直接创建模板，并为内置测试来源提供可验�
   await page.keyboard.press('Escape')
   await button(page, '退出预览').waitFor()
   await page.locator('.dcim-shell[data-display-mode=window]').waitFor()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.waitForFunction(() => document.querySelector('[aria-label="减少动态"]')?.getAttribute('aria-pressed') === 'false')
+  await button(page, '开始巡航').click()
+  const previewSelection = await page.locator('.dcim-detail h2').innerText()
+  await page.getByLabel('场景名', { exact: true }).focus()
+  await page.keyboard.press('Escape')
+  await button(page, '暂停巡航').waitFor()
+  assert.equal(await page.locator('.dcim-detail h2').innerText(), previewSelection)
+  await button(page, '进入全屏').focus()
+  await page.keyboard.press('Escape')
+  await button(page, '开始巡航').waitFor()
+  await button(page, '退出预览').waitFor()
+  assert.equal(await page.locator('.dcim-detail h2').innerText(), previewSelection)
   await button(page, '退出预览').click()
 })
 
 test('机房与泵站共享专业大屏，1080p 可读、键盘可选、全屏且异常不冒充正常', { timeout: 180000 }, async (t) => {
-  const { newPage, login, put } = await fixture(t)
+  const { newPage, login, put, dropConnections } = await fixture(t)
   const editor = await login()
   const releases = {}
   for (const [key, name] of [['room', '小型机房'], ['pump', '循环水泵站']]) {
@@ -189,8 +279,10 @@ test('机房与泵站共享专业大屏，1080p 可读、键盘可选、全屏�
     await first.focus()
     await viewer.keyboard.press('ArrowDown')
     assert.match(await viewer.locator('.dcim-detail h2').innerText(), key === 'room' ? /机架 B/ : /循环泵 B/)
+    await viewer.locator('.dcim-detail .reading').filter({hasText:String(secondValue)}).waitFor()
     assert.match(await viewer.locator('.reading').innerText(), new RegExp(secondValue))
     await viewer.keyboard.press('ArrowUp')
+    await viewer.locator('.dcim-detail .reading').filter({hasText:'24.1'}).waitFor()
     assert.match(await viewer.locator('.reading').innerText(), /24.1/)
     await button(viewer, '进入全屏').focus()
     await viewer.keyboard.press('Enter')
@@ -217,6 +309,23 @@ test('机房与泵站共享专业大屏，1080p 可读、键盘可选、全屏�
       assert.match(await viewer.locator('.dcim-connection').innerText(), /重试/)
       await viewer.screenshot({ path: 'evidence/dcim-offline-1920.png' })
       await put({ mode: 'ok', temperature: 24.1 })
+      await viewer.unroute('**/telemetry')
+      await viewer.locator('.quality[data-quality=live]').waitFor()
+      await viewer.locator('.reading').filter({ hasText: '24.1' }).waitFor()
+      const received = await viewer.locator('.dcim-release-meta').innerText()
+      assert.doesNotMatch(received, /最后接收 —/)
+      assert.doesNotMatch(await viewer.locator('.dcim-clock').innerText(), /—/)
+      dropConnections()
+      await viewer.locator('.quality[data-quality=offline]').waitFor()
+      assert.equal(await viewer.locator('.dcim-detail .reading').innerText(), '—')
+      assert.equal(await viewer.locator('.dcim-detail .status').innerText(), '未知')
+      assert.equal(await viewer.locator('.dcim-release-meta').innerText(), received)
+      await viewer.screenshot({ path: 'evidence/dcim-offline-after-live-1920.png' })
+      await viewer.locator('.quality[data-quality=live]').waitFor()
+      await viewer.waitForFunction(
+        (previous) => document.querySelector('.dcim-release-meta')?.textContent !== previous,
+        received,
+      )
     }
     await viewer.close()
   }
@@ -226,7 +335,7 @@ async function pageName(page, expected) {
   await page.waitForFunction((name) => document.querySelector('.title')?.value === name, expected)
 }
 
-test('PE 空间样板可修改、重新绑定和发布，1080p 保留状态与书签', { timeout: 240000 }, async (t) => {
+test('PE 空间样板可修改、真实多指标绑定、巡航键盘和四尺寸发布回归', { timeout: 360000 }, async (t) => {
   const { login, newPage, put } = await fixture(t)
   const editor = await login()
   await editor.setViewportSize({width:1920,height:1080})
@@ -234,6 +343,11 @@ test('PE 空间样板可修改、重新绑定和发布，1080p 保留状态与�
     { key:'room', title:'数据机房 · 双排机列', label:'机房', nodes:26, bookmark:'机列与主走道', secondDevice:'机柜 B2-03' },
     { key:'pump', title:'循环水泵站 · 四泵双路', label:'泵站', nodes:9, bookmark:'泵组与双路管汇', secondDevice:'循环泵 04' },
   ]) {
+    const boundCount = key === 'pump' ? 3 : 2
+    const pressureMetric = {
+      path:'/metrics/dischargePressure', label:'出口压力', unit:'MPa', threshold:.8, precision:2,
+      supplement:{label:'瞬时流量',path:'/metrics/flowRate',unit:'m³/h'},
+    }
     if (key === 'pump') await editor.getByTitle('场景管理').click()
     const created = editor.waitForResponse(r => r.url().endsWith('/api/manage/templates/' + key + '-space'))
     await button(editor, '使用' + label + '空间样板').click()
@@ -265,12 +379,31 @@ test('PE 空间样板可修改、重新绑定和发布，1080p 保留状态与�
     await editor.getByRole('listbox').waitFor({state:'hidden'})
     assert.equal(await choice.inputValue(), selectedSource)
     await button(editor, '测试映射').click()
-    await editor.locator('output').filter({hasText:'实时'}).waitFor()
+    await assertMappingLive(editor)
+    if (key === 'pump') await configureMetric(editor, pressureMetric)
     await button(editor, secondDevice).click()
     await button(editor, '数据绑定').click()
     await bind(editor, 'B')
-    await settle(editor)
-    await editor.screenshot({path:`evidence/space-${key}-editor.png`})
+    if (key === 'pump') {
+      await configureMetric(editor, pressureMetric)
+      await button(editor, '缓冲罐 01').click()
+      await button(editor, '数据绑定').click()
+      await bind(editor, 'C')
+      await configureMetric(editor, {
+        path:'/metrics/tankLevel', label:'缓冲罐液位', unit:'%', threshold:90, precision:0,
+      })
+    }
+    for (const [width, height] of [[1280,720],[1920,1080]]) {
+      await editor.setViewportSize({width,height})
+      await settle(editor)
+      await editor.screenshot({path:`evidence/space-${key}-editor-${width}.png`})
+    }
+    if (key === 'pump') {
+      await editor.locator('.tree-row .node').filter({hasText:'循环泵 01'}).click()
+      await button(editor, '数据绑定').click()
+      await settle(editor)
+      await editor.screenshot({path:'evidence/space-pump-pressure-editor-1920.png'})
+    }
     const link = await publish(editor)
     const viewer = await newPage()
     await viewer.setViewportSize({width:1920,height:1080})
@@ -284,31 +417,94 @@ test('PE 空间样板可修改、重新绑定和发布，1080p 保留状态与�
     assert.equal(manifest.status(), 200)
     const published = await manifest.json()
     assert.equal(published.nodes[2].position[0], x)
+    assert.equal(Object.keys(published.cards).length, boundCount)
     assert.deepEqual(published.cameraBookmarks, scene.cameraBookmarks)
     const footer = viewer.locator('footer').filter({hasText:loaded})
     await footer.waitFor()
-    await viewer.locator('.model-tag[data-status=normal]').filter({hasText:'24.1'}).waitFor()
-    await viewer.locator('.model-tag[data-status=normal]').filter({hasText:'25.1'}).waitFor()
-    await checkFrame(viewer, 1920, 1080)
-    assert.equal(await viewer.locator('[data-metric=live] strong').innerText(), '2')
-    assert.equal(await viewer.locator('[data-metric=pending] strong').innerText(), String(nodes - 2))
+    for (const value of key === 'pump' ? ['0.42','0.45','62'] : ['24.1','25.1'])
+      await viewer.locator('.model-tag[data-status=normal]').filter({hasText:value}).waitFor()
+    assert.equal(await viewer.locator('[data-metric=live] strong').innerText(), String(boundCount))
+    assert.equal(await viewer.locator('[data-metric=pending] strong').innerText(), String(nodes - boundCount))
     const metrics = await footer.innerText()
     assert.ok(Number(metrics.match(/(\d+) 面/)?.[1]) < 60000, metrics)
     assert.ok(Number(metrics.match(/(\d+) Draw Call/)?.[1]) < 180, metrics)
-    console.log('PE 空间样板', title, metrics)
-    await viewer.screenshot({path:`evidence/space-${key}-1920.png`})
+    console.log('PE 空间样板', title, '绑定', boundCount, metrics)
+    for (const [width, height] of [[1280,720],[1440,900],[1920,1080],[3840,2160]]) {
+      await checkPresentationLayout(viewer, width, height)
+      await viewer.screenshot({path:`evidence/space-${key}-${width}.png`})
+    }
+    await checkFrame(viewer, 1920, 1080)
     await viewer.getByText('相机书签', {exact:true}).click()
     await button(viewer, bookmark).click()
     await viewer.getByTitle('默认视角').click()
-    await put({temperature:39.5})
-    await viewer.locator('.model-tag[data-status=critical]').filter({hasText:'39.5'}).waitFor()
-    assert.match(await viewer.locator('.dcim-detail .reading').innerText(), /39.5/)
-    await viewer.screenshot({path:`evidence/space-${key}-alert.png`})
-    await put({mode:'missing-field'})
-    await viewer.locator('.quality[data-quality=no_data]').waitFor()
-    assert.equal(await viewer.locator('.dcim-detail .reading').innerText(), '—')
-    await put({mode:'ok',temperature:24.1})
-    await viewer.locator('.normal .reading').filter({hasText:'24.1'}).waitFor()
+    await viewer.emulateMedia({reducedMotion:'no-preference'})
+    await viewer.waitForFunction(() => document.querySelector('[aria-label="减少动态"]')?.getAttribute('aria-pressed') === 'false')
+    const selectedBeforeEscape = await viewer.locator('.dcim-detail h2').innerText()
+    await button(viewer, '开始巡航').click()
+    await viewer.keyboard.press('Escape')
+    await button(viewer, '开始巡航').waitFor()
+    assert.equal(await viewer.locator('.dcim-detail h2').innerText(), selectedBeforeEscape)
+    await button(viewer, '进入全屏').click()
+    await viewer.locator('.dcim-shell[data-display-mode=immersive], .dcim-shell[data-display-mode=native]').waitFor()
+    await button(viewer, '开始巡航').click()
+    await viewer.keyboard.press('Escape')
+    await viewer.locator('.dcim-shell[data-display-mode=window]').waitFor()
+    await button(viewer, '开始巡航').waitFor()
+    assert.equal(await viewer.locator('.dcim-detail h2').innerText(), selectedBeforeEscape)
+    if (key === 'pump') {
+      await put({dischargePressure:.51})
+      await viewer.locator('.model-tag[data-status=normal]').filter({hasText:'0.51'}).waitFor()
+      assert.match(await viewer.locator('.dcim-detail .reading').innerText(), /0.51/)
+      await put({flowRate:156})
+      await viewer.locator('.dcim-detail dl').filter({hasText:'156'}).waitFor()
+      assert.match(await viewer.locator('.dcim-detail dl').innerText(), /瞬时流量[\s\S]*m³\/h/)
+      await viewer.locator('.dcim-objects .node').filter({hasText:'缓冲罐 01'}).click()
+      await put({tankLevel:78}, 'C')
+      await viewer.locator('.model-tag[data-status=normal]').filter({hasText:'78'}).waitFor()
+      assert.match(await viewer.locator('.dcim-detail .reading').innerText(), /78/)
+      assert.match(await viewer.locator('.dcim-detail .reading').innerText(), /%/)
+      await viewer.locator('.dcim-objects .node').filter({hasText:'循环泵 01'}).click()
+      await put({dischargePressure:.86})
+      await viewer.locator('.model-tag[data-status=critical]').filter({hasText:'0.86'}).waitFor()
+      assert.match(await viewer.locator('.dcim-detail .reading').innerText(), /0.86/)
+    } else {
+      await put({temperature:39.5})
+      await viewer.locator('.model-tag[data-status=critical]').filter({hasText:'39.5'}).waitFor()
+      assert.match(await viewer.locator('.dcim-detail .reading').innerText(), /39.5/)
+    }
+    for (const [width, height] of [[1280,720],[1920,1080]]) {
+      await checkPresentationLayout(viewer, width, height)
+      await viewer.screenshot({path:`evidence/space-${key}-alert-${width}.png`})
+    }
+    if (key === 'pump') {
+      await put({mode:'missing-pressure'})
+      await viewer.locator('.dcim-detail .quality[data-quality=no_data]').waitFor()
+      assert.equal(await viewer.locator('.dcim-detail .reading').innerText(), '—')
+      assert.equal(await viewer.locator('.dcim-detail .status').innerText(), '未知')
+      await put({mode:'missing-flow'})
+      await viewer.locator('.dcim-detail .reading').filter({hasText:'0.86'}).waitFor()
+      assert.match(await viewer.locator('.dcim-detail dl').innerText(), /瞬时流量[\s\S]*—[\s\S]*无数据/)
+      await viewer.locator('.dcim-objects .node').filter({hasText:'缓冲罐 01'}).click()
+      await put({mode:'missing-level'})
+      await viewer.locator('.dcim-detail .quality[data-quality=no_data]').waitFor()
+      assert.equal(await viewer.locator('.dcim-detail .reading').innerText(), '—')
+      assert.equal(await viewer.locator('.dcim-detail .status').innerText(), '未知')
+      for (const [width, height] of [[1280,720],[1920,1080]]) {
+        await checkPresentationLayout(viewer, width, height)
+        await viewer.screenshot({path:`evidence/space-pump-no-data-${width}.png`})
+      }
+      await put({mode:'ok',dischargePressure:.42,flowRate:128})
+      await put({tankLevel:62}, 'C')
+      await viewer.locator('.normal .reading').filter({hasText:'62'}).waitFor()
+      await viewer.locator('.dcim-objects .node').filter({hasText:'循环泵 01'}).click()
+      await viewer.locator('.normal .reading').filter({hasText:'0.42'}).waitFor()
+    } else {
+      await put({mode:'missing-field'})
+      await viewer.locator('.quality[data-quality=no_data]').waitFor()
+      assert.equal(await viewer.locator('.dcim-detail .reading').innerText(), '—')
+      await put({mode:'ok',temperature:24.1})
+      await viewer.locator('.normal .reading').filter({hasText:'24.1'}).waitFor()
+    }
     await viewer.close()
   }
 })

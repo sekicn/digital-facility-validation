@@ -4,7 +4,7 @@ import { labels, unavailable, type Readings, type Reading } from '../../packages
 import type { Manifest, Model } from '../../packages/scene-contract'
 import { api } from './api'
 import './display.css'
-import { refreshReadings } from './readings'
+import { disconnectReadings, refreshReadings } from './readings'
 import Canvas from './Canvas.vue'
 import {
   Activity,
@@ -163,9 +163,23 @@ function fullscreenChanged() {
   }
 }
 function viewerKeys(event: KeyboardEvent) {
-  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return
-  if (event.key === 'Escape' && fullscreen.value) {
-    void toggleFullscreen()
+  const target = event.target
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLSelectElement ||
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  )
+    return
+  if (event.key === 'Escape') {
+    const stopped = canvas.value?.stopCruise() ?? false
+    if (fullscreen.value) {
+      event.preventDefault()
+      void toggleFullscreen()
+    } else if (stopped) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
     return
   }
   if (event.key.toLowerCase() === 'f') {
@@ -203,7 +217,10 @@ function subscribe() {
     if (disposed || events !== stream) return
     stream = undefined
     message.value = '连接中断，正在重试'
-    values.value = Object.fromEntries((doc.value?.nodes ?? []).map((node) => [node.id, unavailable('offline')]))
+    const disconnected = disconnectReadings(values.value)
+    values.value = Object.fromEntries(
+      (doc.value?.nodes ?? []).map((node) => [node.id, disconnected[node.id] ?? unavailable('offline')]),
+    )
     try {
       const response = await fetch('/api/' + prefix + 'manifest')
       if ([401, 403].includes(response.status)) {
@@ -218,7 +235,7 @@ function subscribe() {
 }
 onMounted(async () => {
   document.addEventListener('fullscreenchange', fullscreenChanged)
-  window.addEventListener('keydown', viewerKeys)
+  window.addEventListener('keydown', viewerKeys, true)
   clock = window.setInterval(() => {
     now.value = new Date()
     if (!props.offline) values.value = refreshReadings(values.value, now.value.getTime())
@@ -251,7 +268,7 @@ onBeforeUnmount(() => {
   clearInterval(clock)
   stream?.close()
   document.removeEventListener('fullscreenchange', fullscreenChanged)
-  window.removeEventListener('keydown', viewerKeys)
+  window.removeEventListener('keydown', viewerKeys, true)
 })
 </script>
 
@@ -279,7 +296,7 @@ onBeforeUnmount(() => {
       </div>
       <span class="grow" />
       <b v-if="doc.test" class="badge warning">测试环境 · 测试数据</b>
-      <span class="dcim-clock"><Clock3 />{{ now.toLocaleTimeString('zh-CN', { hour12: false }) }}</span>
+      <span class="dcim-clock" title="最后成功接收"><Clock3 />接收 {{ lastReceived ? new Date(lastReceived).toLocaleTimeString('zh-CN', { hour12: false }) : '—' }}</span>
       <span v-if="displayMessage" class="dcim-display-note" role="status">{{ displayMessage }}</span>
       <span class="connection dcim-connection" :class="{interrupted:message.includes('中断')}" role="status"><Activity />{{ message }}</span>
       <button class="dcim-fullscreen" :aria-label="fullscreen ? '退出全屏' : '进入全屏'" :title="fullscreen ? '退出全屏 · Esc' : '进入全屏 · F'" @click="toggleFullscreen">

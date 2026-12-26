@@ -88,8 +88,30 @@ MQTT、SSE、WebSocket、REST 采用本机协议 fixture。归档采用 PGlite �
 - 定向命令为 `NODE_ENV=test node --test --test-concurrency=1 tests/dcim.e2e.mjs tests/platform.e2e.mjs tests/roles.e2e.mjs`，结果 6/6，失败 0、跳过 0、取消 0，耗时 178.1 秒。两套空间样板均真实修改、绑定两台设备、保存并发布；机房 26/26、33,312 面、69 Draw Call，泵站 9/9、22,464 面、30 Draw Call。两个发布页均验证 24.1/25.1 °C、39.5 °C 越限、缺字段 `no_data` 与 `—`、恢复及书签。
 - 独立平台链路测得 24.1 → 41.8 °C 越限延迟 1089 ms；缺字段、非法 JSON、429、500、超时和 401 均显示对应质量、未知和 `—`，随后恢复数值 0 与正常状态。两页各一条 SSE，4.3 秒内上游 GET 两次；跨发布、访客写入及撤销后的清单、模型和遥测请求均为 403。Editor 最小权限、Owner 发布和脱敏审计通过。所有定向浏览器上下文未处理异常和意外 404 均为 0。
 - 双空间引用的 9 个唯一 GLB（8 个新增及复用配电柜）经 Khronos 校验均为 0 错误、0 警告、无外链，逐文件 SHA-256 见证据 `reports/space-assets.json`。最终 CI 输出的机房、泵站正常/越限/编辑及缺数据、断流截图共 8 张，全部核对为 1920×1080，尺寸与摘要见 `reports/screenshots.json`。
-- 视觉审阅确认两套样板构图完整，中文、实时/未绑定摘要、详情、浮签与越限状态一致，未发现需要修改现有模块的实际缺陷。预检日志 `logs/environment-chromium141-targeted-stopped.log` 保留 Chromium 141 与临时 HOME 环境下的三次模板加载超时；改用项目原验收 Chrome 156 和正确中文字体环境后，上述定向及完整 CI 均通过。
+- 初验视觉审阅确认两套样板构图完整，中文、实时/未绑定摘要、详情、浮签与越限状态一致；后续独立复审又确认了泵站领域语义、断线时间、Esc 巡航、编辑器视觉和空间样板多尺寸证据五类缺口，修复复验见末节。预检日志 `logs/environment-chromium141-targeted-stopped.log` 保留 Chromium 141 与临时 HOME 环境下的三次模板加载超时；改用项目原验收 Chrome 156 和正确中文字体环境后，上述定向及完整 CI 均通过。
 - 本轮只执行一次完整 `npm run ci`，退出码 0，总墙钟约 7 分 22 秒：生产构建通过；单元/集成 52/52，失败 0、跳过 0、取消 0，52.9 秒；串行浏览器 40/40，失败 0、跳过 0、取消 0，373.3 秒；合计 92/92。原始输出见证据 `logs/final-ci-pe.log`。Vite 大分包和 Node SQLite 实验性 API 提示仍在。
 - 证据包同时保留依赖安装、定向构建、单项与完整定向日志、基线 91 项日志、环境和 Git 记录。最终源码 diff、提交 SHA、`git status` 与 ZIP SHA-256 见证据 `git/` 和交付目录 `SHA256SUMS.txt`。
 
 本轮仍未验证目标 GPU、现场大屏远距可读性、生产并发、客户网络及外部数据库/对象存储，也未完成两名非作者的 30 分钟上手任务。所有数据来自本机测试 fixture；无公开部署、远端推送或真实业务凭证使用。
+
+## 独立复审五项修复复验
+
+修复基线为 `a9916f581ab90edd60611d19c5877e4c20d02b94`，范围仅限已确认的五个 PE 缺口。修复前完整矩阵保留于 `evidence/PE-independent-audit.md`。
+
+| 项目 | 实际修复与定向结果 | 主要证据 |
+| --- | --- | --- |
+| 泵站真实多指标 | 测试 API 保留 A/B 原温度，新增 A/B 出口压力与瞬时流量、C 缓冲罐液位。空间泵站通过现有编辑器绑定循环泵 01/04 和缓冲罐 01，发布为 3/9 实时、6 个未绑定。PUT 将压力改为 0.51、0.86 MPa，流量改为 156 m³/h，液位改为 78%，均经轮询与 SSE 更新浮签/详情。压力、流量、液位分别缺字段时显示 `—`、未知或补充字段无数据；恢复为 0.42 MPa、128 m³/h、62%。Viewer 未加入行业字段或行业数值硬编码，原温度定向回归继续通过。 | `space-pump-1280.png`、`space-pump-alert-1920.png`、`space-pump-no-data-1920.png`、`space-pump-pressure-editor-1920.png`、`tests/dcim.e2e.mjs` |
+| 断线接收时间 | `disconnectReadings` 只保留既有 `receivedAt/observedAt`，当前值清空为 `—`、状态未知、质量离线，不保留旧实时值。顶栏与页脚显示最后成功接收时间。E2E 在实时后用服务端 `closeAllConnections()` 真实断开已建立 SSE，时间保持不变；自动重连后读数与时间刷新。 | `dcim-offline-after-live-1920.png`、`apps/studio/readings.ts`、`apps/studio/Viewer.vue` |
+| Esc 巡航 | Canvas 暴露现有 `stopCruise`，Viewer 在非输入状态用 Esc 停止巡航；保持页面和选中对象，全屏时同时退出全屏。独立发布页和编辑器预览均验证，输入焦点下的 Esc 不触发全局巡航/预览快捷键。 | `tests/dcim.e2e.mjs` 首项目与空间样板用例 |
+| 编辑器视觉 | 画布背景与场景环境色统一，空间编辑器顶部白色亮条已消除。placeholder 改用现有 muted 色板并显式保留不透明，浏览器计算对比度断言至少 4.5:1。未新增依赖或重做设计。 | `space-room-editor-1280.png`、`space-room-editor-1920.png`、`space-pump-editor-1280.png`、`space-pump-editor-1920.png`、`space-editor-empty-1280.png`、`space-editor-empty-1920.png` |
+| 空间样板多尺寸 | 同一机房发布版本与同一泵站发布版本分别执行 1280×720、1440×900、1920×1080、3840×2160。断言页面与外框尺寸一致、无横溢，KPI、对象列表、详情和告警区域不重叠。保留每尺寸正常图，以及 1280/1920 告警和泵站缺数据图。4K 只证明布局，不是 GPU 帧率证据。 | `space-room-{1280,1440,1920,3840}.png`、`space-pump-{1280,1440,1920,3840}.png`、`space-*-alert-{1280,1920}.png`、`space-pump-no-data-{1280,1920}.png` |
+
+定向环境为 Node.js 22.24.0、npm 10.9.9、Chrome 156.0.8078.47、Xvfb 有头模式和显式 SwiftShader，`HOME=/home/ubuntu` 可发现文泉驿中文字体。纯 headless 的 WebGL 上下文失败已定位为显示环境问题；E2E 使用生产构建后的 `apps/studio/dist`，未把旧包结果计为修复通过。
+
+定向单元/API 为 8/8。正确构建后的 DCIM 首轮前三项通过，空间项因测试将 C 液位改为 78% 后漏复位而失败；补上 C 的真实 PUT 后，空间项单独复测 1/1 通过，未重复已通过项。所有最终定向浏览器上下文均为 Chrome 156，未处理异常/意外 404 为 0。相关日志为 `targeted-pe-fixes-built.log` 与 `targeted-pe-space.log`，早期环境诊断日志一并保留。
+
+首轮修复后完整 CI 记录为单元/集成 52/52、浏览器 38/40。两项失败分别为首项目单次映射等待超时，以及新增截图步骤未计入绑定图标的节点选择器；其余 38 项均通过。映射等待已改为同时报告真实错误，节点选择器已改为场景树定位，两项定向复测合计 2/2、零跳过，日志为 `targeted-pe-ci-failures.log`。首轮原始日志保留为 `final-ci-pe-attempt1.log`，最终全量结果以下节为准。
+
+第二次全量在既有“20 次编辑撤销”完成后发生清理阻塞：监听已关闭，但 `app.close()` 持续等待浏览器连接，超过 10 分钟后终止该次异常运行。仅测试环境启用 Fastify `forceCloseConnections`，生产配置不变；同一用例定向复测 1/1、约 4.8 秒完成并正常退出。现场图与日志为 `ci-hang.png`、`final-ci-pe-aborted-cleanup.log`、`targeted-conflict-cleanup.log`。
+
+第三次完整 CI 为单元/集成 52/52、浏览器 39/40。对象方向键切换的即时断言曾读到暂时 `—`；测试现明确等待目标对象的实时 25.1/24.1 出现，不放宽质量或数值要求，定向复测 1/1 通过。原始日志为 `final-ci-pe-attempt3.log`，复测日志为 `targeted-pe-keyboard-recovery.log`。

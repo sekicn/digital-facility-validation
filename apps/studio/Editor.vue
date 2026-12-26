@@ -726,8 +726,11 @@ function duplicate() {
 }
 function keys(e: KeyboardEvent) {
   if (!doc.value || document.querySelector('dialog[open]') || e.defaultPrevented || e.isComposing) return
+  const target=e.target
+  const editing=target instanceof HTMLInputElement||target instanceof HTMLSelectElement||target instanceof HTMLTextAreaElement||(target instanceof HTMLElement&&target.isContentEditable)
   if (e.key === 'Escape') {
     if(document.fullscreenElement||document.querySelector('.dcim-shell.is-immersive'))return
+    if(preview.value&&editing)return
     placing.value=false
     if(preview.value)void action(togglePreview)
     mode.value = 'select'
@@ -739,7 +742,7 @@ function keys(e: KeyboardEvent) {
     action(save)
     return
   }
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
+  if (editing) return
   if (e.ctrlKey || e.metaKey) {
     if (['d', 'z', 'y'].includes(e.key)) {
       e.preventDefault()
@@ -1090,7 +1093,7 @@ onBeforeUnmount(() => {
                   >外部设备 ID<input v-model.trim="binding.externalDeviceId" placeholder="例如 A"
                 /></label>
                 <Choice label="数据源" v-model="binding.sourceVersion" :options="[{value:null,label:'待配置凭证'},...sources.map(s=>({value:s.id,label:s.label}))]"/>
-              <p v-if="binding.sourceVersion===defaultSource" class="mapping-hint">本机测试来源 · 可用设备 A / B。温度字段为 /metrics/temperature。</p>
+              <p v-if="binding.sourceVersion===defaultSource" class="mapping-hint">本机测试来源 · 泵 A/B、缓冲罐 C。默认温度字段为 /metrics/temperature，可改配压力、流量或液位。</p>
               <h3 class="section">字段映射</h3>
               <p>集合留空读取根数组。用 / 分隔层级，设备和读数路径相对于单条记录。</p>
                 <label v-for="(label, k) of paths" :key="k" v-show="k!=='itemsPath'||bindingMode!=='device'"

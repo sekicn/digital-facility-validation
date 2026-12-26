@@ -29,3 +29,16 @@ export function refreshReadings(values: Readings, now: number, snapshot = false)
   }
   return result
 }
+
+export function disconnectReadings(values: Readings): Readings {
+  return Object.fromEntries(
+    Object.entries(values).map(([id, reading]) => [
+      id,
+      {
+        ...unavailable('offline'),
+        receivedAt: reading.receivedAt,
+        observedAt: reading.observedAt,
+      },
+    ]),
+  )
+}

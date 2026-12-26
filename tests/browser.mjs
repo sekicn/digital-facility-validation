@@ -5,7 +5,12 @@ mkdirSync('evidence', { recursive: true })
 export async function browserTest(t, args = []) {
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || 'google-chrome',
-    args: ['--enable-unsafe-swiftshader', ...args],
+    headless: process.env.CHROME_HEADED !== '1',
+    args: [
+      '--enable-unsafe-swiftshader',
+      ...(process.env.CHROME_SWIFTSHADER === '1' ? ['--use-gl=angle', '--use-angle=swiftshader'] : []),
+      ...args,
+    ],
   })
   const errors = []
   t.after(async () => {
