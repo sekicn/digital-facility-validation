@@ -1,3 +1,4 @@
+import { createStage } from './stage'
 import * as T from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -46,7 +47,10 @@ export function createEngine(
   loaded: (count: number) => void,
   surface?:(id:string,position:Model['position'])=>boolean,
   stats?:(faces:number,calls:number,geometries:number,textures:number,optimization:{lod:number,labels:number,attention:number,selected:boolean,instanced:number})=>void,
-  options:{presentation?:boolean}={},
+  options: {
+    presentation?: boolean
+    project?: (points: Map<string, [number, number]>) => void
+  } = {},
 ) {
   const presentation=options.presentation??false
   const renderer = new T.WebGLRenderer({ antialias: true, powerPreference:presentation?'high-performance':'default' })
@@ -65,7 +69,7 @@ export function createEngine(
   const ktx2 = new KTX2Loader().setTranscoderPath('./basis/').setWorkerLimit(2).detectSupport(renderer)
   const scene = new T.Scene()
   scene.background = new T.Color(presentation?0x050e17:0xe9edf3)
-  const camera = new T.PerspectiveCamera(42, 1, 0.02, 50000)
+  const camera = new T.PerspectiveCamera(presentation ? 36 : 42, 1, 0.02, 50000)
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping=presentation
   controls.dampingFactor=.08
@@ -91,6 +95,11 @@ export function createEngine(
   floor.receiveShadow=true
   floor.visible=presentation
   scene.add(floor,grid, light, ambient,fill,rim)
+  const stage = presentation ? createStage() : undefined
+  if (stage) {
+    stage.visible = false
+    scene.add(stage)
+  }
   scene.fog = new T.Fog(presentation?0x050e17:0xe9edf3, presentation?18:14, presentation?60:42)
   const roots = new Map<string, T.Group>()
   const cache = new Map<string, CacheEntry>()
@@ -102,13 +111,37 @@ export function createEngine(
   let metricSignature=''
   let visibleLabels=0,visibleAttention=0,selectedLabel=false
   let labelCandidates:LabelCandidate[]=[]
+  function projectMarkers() {
+    if (!options.project) return
+    const points = new Map<string, [number, number]>()
+    const position = new T.Vector3()
+    for (const [id, root] of roots) {
+      const marker = markers.get(id) ?? root.userData.pin
+      if (!marker?.visible) continue
+      let parent: T.Object3D | null = root
+      while (parent?.visible) parent = parent.parent
+      if (parent) continue
+      marker.getWorldPosition(position)
+      position.project(camera)
+      if (Math.abs(position.z) > 1 || Math.abs(position.x) > 1 || Math.abs(position.y) > 1) continue
+      points.set(id, [
+        Math.round((position.x + 1) * host.clientWidth / 2),
+        Math.round((1 - position.y) * host.clientHeight / 2),
+      ])
+    }
+    options.project(points)
+  }
+  let previousFrame = 0
   function draw() {
     if (disposed || lost || frame || document.hidden) return
-    frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame((time) => {
       frame = 0
-      if(presentation)controls.update()
+      if (presentation) controls.update(Math.min((time - previousFrame) / 1000, 0.1))
+      previousFrame = time
       for (const helper of selections.values()) if (helper.visible) helper.update()
       renderer.render(scene, camera)
+      projectMarkers()
+      if (controls.autoRotate) draw()
       const {render,memory}=renderer.info
       let instanced=0,lod=0
       for(const root of roots.values())lod+=root.userData.lodCount??0
@@ -132,6 +165,17 @@ export function createEngine(
   }
   const observer = new ResizeObserver(resize)
   observer.observe(host)
+  function configureView(quality: 'eco' | 'balanced' | 'detail', reduceMotion:boolean, cruise:boolean) {
+    if (!presentation) return
+    const detailRatio = Math.min(2, Math.max(1.25, devicePixelRatio))
+    const ratio = quality === 'eco' ? .75 : quality === 'detail' ? detailRatio : Math.min(devicePixelRatio, 1.25)
+    if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio)
+    renderer.shadowMap.enabled = quality !== 'eco'
+    controls.enableDamping = !reduceMotion
+    controls.autoRotateSpeed = .65
+    controls.autoRotate = cruise && !reduceMotion
+    resize()
+  }
   function sceneBounds(){
     const box=new T.Box3()
     for(const root of roots.values())if(root.parent===scene&&root.visible)box.expandByObject(root)
@@ -144,7 +188,14 @@ export function createEngine(
     const size=box.getSize(new T.Vector3())
     const center=box.getCenter(new T.Vector3())
     const span=Math.max(8,size.x,size.z)*1.8
-    floor.scale.set(span,span,1)
+    floor.scale.set(span * 3, span * 3, 1)
+    if (stage) {
+      const diameter = Math.max(1, Math.hypot(size.x, size.z) * 1.85)
+      stage.scale.set(diameter, diameter, 1)
+      stage.position.set(center.x, box.min.y - .015, center.z)
+      stage.visible = true
+      rim.position.set(center.x, box.max.y + 1, center.z - size.z)
+    }
     floor.position.set(center.x,box.min.y-.035,center.z)
     grid.scale.setScalar(span/80)
     grid.position.set(center.x,box.min.y-.025,center.z)
@@ -159,12 +210,16 @@ export function createEngine(
     fog.far=Math.max(45,span*2.8)
   }
   function reset() {
+    controls.minDistance = 0
+    controls.maxDistance = Infinity
     controls.target.fromArray(cameraState.target)
     camera.position.fromArray(cameraState.eye)
     controls.update()
     draw()
   }
   function applyCamera(state: Scene['defaultCamera']) {
+    controls.minDistance = 0
+    controls.maxDistance = Infinity
     controls.target.fromArray(state.target)
     camera.position.fromArray(state.eye)
     controls.update()
@@ -320,6 +375,10 @@ export function createEngine(
     for (const [id, root] of roots) if (!ids.has(id)) remove(id, root)
     for (const n of nodes) {
       let root = roots.get(n.id)
+      if (root && root.userData.version !== n.assetVersionId) {
+        remove(n.id, root)
+        root = undefined
+      }
       if (!root) {
         const group = new T.Group()
         root = group
@@ -453,6 +512,7 @@ export function createEngine(
     release(scene)
     draco.dispose()
     ktx2.dispose()
+    light.shadow.dispose()
     renderer.dispose()
     renderer.forceContextLoss()
     renderer.domElement.remove()
@@ -473,6 +533,7 @@ export function createEngine(
     applyCamera,
     mark,
     density,
+    configureView,
     dispose,
   }
 }

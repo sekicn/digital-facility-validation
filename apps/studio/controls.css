@@ -240,7 +240,7 @@ header button[title] {
   position: relative;
 }
 :is(header, .tools) button[title]:is(:focus-visible, :hover)::after {
-  content: attr(title);
+  content: attr(title) / "";
   pointer-events: none;
   position: absolute;
   top: calc(100% + 8px);

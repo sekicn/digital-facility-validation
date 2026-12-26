@@ -3,9 +3,12 @@ import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { labels, unavailable, type Readings, type Reading } from '../../packages/data-contract'
 import type { Manifest, Model } from '../../packages/scene-contract'
 import { api } from './api'
+import './display.css'
+import { refreshReadings } from './readings'
 import Canvas from './Canvas.vue'
 import {
   Activity,
+  CircleCheck, Unplug,
   AlertTriangle,
   Box,
   Boxes,
@@ -63,6 +66,12 @@ function readingFor(node?: Model): Reading {
   if (!bindingId(node)) return unavailable('unmapped')
   return values.value[node.id] ?? unavailable('loading')
 }
+const displayed = computed(() => Object.fromEntries(monitoredNodes.value.map(node => [node.id, readingFor(node)])))
+const captions = computed(() => Object.fromEntries(monitoredNodes.value.map(node => {
+  const card = cardFor(node)
+  const value = format(readingFor(node).value, card?.precision)
+  return [node.id, [value, card?.unit].join(' ').trim()]
+})))
 const item = computed(() => doc.value?.nodes.find((node) => node.id === selected.value))
 const card = computed(() => cardFor(item.value))
 const reading = computed(() => readingFor(item.value))
@@ -166,25 +175,33 @@ function viewerKeys(event: KeyboardEvent) {
 }
 function subscribe() {
   stream?.close()
+  if (!attempt) {
+    message.value = '正在同步读数'
+    values.value = {}
+  }
   const events = new EventSource('/api/' + prefix + 'telemetry')
   stream = events
   let sequence = 0
   events.addEventListener('snapshot', (event) => {
     sequence = Number(event.lastEventId)
-    values.value = JSON.parse(event.data)
+    if (disposed || events !== stream) return
+    values.value = refreshReadings(JSON.parse(event.data), Date.now())
     attempt = 0
     message.value = '通道已连接'
   })
   events.addEventListener('delta', (event) => {
+    if (disposed || events !== stream) return
     if (Number(event.lastEventId) !== sequence + 1) {
       subscribe()
       return
     }
     sequence++
-    values.value = { ...values.value, ...JSON.parse(event.data) }
+    values.value = refreshReadings({ ...values.value, ...JSON.parse(event.data) }, Date.now())
   })
   events.onerror = async () => {
     events.close()
+    if (disposed || events !== stream) return
+    stream = undefined
     message.value = '连接中断，正在重试'
     values.value = Object.fromEntries((doc.value?.nodes ?? []).map((node) => [node.id, unavailable('offline')]))
     try {
@@ -202,13 +219,16 @@ function subscribe() {
 onMounted(async () => {
   document.addEventListener('fullscreenchange', fullscreenChanged)
   window.addEventListener('keydown', viewerKeys)
-  clock = window.setInterval(() => (now.value = new Date()), 1000)
+  clock = window.setInterval(() => {
+    now.value = new Date()
+    if (!props.offline) values.value = refreshReadings(values.value, now.value.getTime())
+  }, 1000)
   if(props.offline){
    try{
     const [manifestResponse,telemetryResponse]=await Promise.all([fetch('release/manifest.json'),fetch('release/telemetry.json')])
     if(!manifestResponse.ok||!telemetryResponse.ok)throw Error('missing')
     doc.value=await manifestResponse.json()
-    values.value=await telemetryResponse.json()
+    values.value=refreshReadings(await telemetryResponse.json(), Date.now(), true)
     selected.value=visibleNodes.value[0]?.id??''
     message.value='离线快照 · 非实时'
    }catch{message.value='离线包缺少清单或读数'}
@@ -255,24 +275,24 @@ onBeforeUnmount(() => {
       <div class="dcim-brand"><Boxes /><span>SPACE WORKSHOP<small>DIGITAL FACILITY</small></span></div>
       <div class="dcim-title">
         <strong>{{ doc.name }}</strong>
-        <span>{{ offline ? '离线快照 · 非实时' : preview ? '实时预览' : '只读发布' }} · r{{ doc.revision }}</span>
+        <span>{{ offline ? '离线快照 · 非实时' : preview ? '草稿预览' : '只读发布' }} · r{{ doc.revision }}</span>
       </div>
       <span class="grow" />
       <b v-if="doc.test" class="badge warning">测试环境 · 测试数据</b>
       <span class="dcim-clock"><Clock3 />{{ now.toLocaleTimeString('zh-CN', { hour12: false }) }}</span>
       <span v-if="displayMessage" class="dcim-display-note" role="status">{{ displayMessage }}</span>
-      <span class="connection dcim-connection" role="status"><Activity />{{ message }}</span>
+      <span class="connection dcim-connection" :class="{interrupted:message.includes('中断')}" role="status"><Activity />{{ message }}</span>
       <button class="dcim-fullscreen" :aria-label="fullscreen ? '退出全屏' : '进入全屏'" :title="fullscreen ? '退出全屏 · Esc' : '进入全屏 · F'" @click="toggleFullscreen">
         <Minimize2 v-if="fullscreen" /><Maximize2 v-else />{{ fullscreen ? '退出全屏' : '全屏' }}
       </button>
     </header>
 
     <section class="dcim-summary" aria-label="场景运行摘要">
-      <div data-metric="total"><span>展示对象</span><strong>{{ summary.total }}</strong><small>当前可见</small></div>
-      <div data-metric="live"><span>实时数据</span><strong>{{ summary.live }}</strong><small>质量为 live</small></div>
-      <div data-metric="normal"><span>业务正常</span><strong>{{ summary.normal }}</strong><small>实时且未越限</small></div>
-      <div data-metric="attention" :class="{ active: summary.attention }"><span>越限 / 异常</span><strong>{{ summary.attention }}</strong><small>需关注对象</small></div>
-      <div data-metric="pending"><span>未绑定</span><strong>{{ summary.pending }}</strong><small>不代表正常</small></div>
+      <div data-metric="total"><span><Boxes/>展示对象</span><strong>{{ summary.total }}</strong><small>当前可见</small></div>
+      <div data-metric="live"><span><Activity/>实时数据</span><strong>{{ summary.live }}</strong><small>有效期内的读数</small></div>
+      <div data-metric="normal"><span><CircleCheck/>业务正常</span><strong>{{ summary.normal }}</strong><small>实时且未越限</small></div>
+      <div data-metric="attention" :class="{ active: summary.attention }"><span><AlertTriangle/>越限 / 异常</span><strong>{{ summary.attention }}</strong><small>需关注对象</small></div>
+      <div data-metric="pending"><span><Unplug/>未绑定</span><strong>{{ summary.pending }}</strong><small>待配置来源</small></div>
     </section>
 
     <main class="viewer dcim-main">
@@ -287,11 +307,12 @@ onBeforeUnmount(() => {
         :selected="selected"
         :prefix="offline ? 'release/models/' : '/api/' + prefix + 'models/'"
         :asset-suffix="offline ? '.glb' : ''"
-        :readings="values"
+        :readings="displayed"
+        :captions="captions"
         presentation
         @pick="select"
       />
-      <div class="dcim-scene-label"><span>3D SPATIAL VIEW</span><b>空间场景总览</b><small>拖动旋转 · 滚轮缩放 · 双击聚焦 · F 全屏</small></div>
+      <div class="dcim-scene-label"><small>拖动旋转 · 滚轮缩放 · 双击聚焦 · F 全屏</small></div>
       <button class="dcim-list-toggle" :aria-label="listOpen ? '收起对象列表' : '展开对象列表'" :title="listOpen ? '收起对象列表' : '展开对象列表'" @click="listOpen = !listOpen">
         <PanelLeftClose v-if="listOpen" /><PanelLeftOpen v-else />
       </button>
@@ -318,41 +339,41 @@ onBeforeUnmount(() => {
       </aside>
 
       <aside class="viewer-details dcim-detail" aria-label="设备详情">
-        <div class="dcim-detail-kicker">SELECTED OBJECT <span :class="reading.status">{{ statusLabel(reading) }}</span></div>
+        <div class="dcim-detail-kicker">对象详情 <span :class="reading.status">{{ statusLabel(reading) }}</span></div>
         <h2><Box />{{ item?.name || '对象详情' }}</h2>
         <article :class="reading.status">
-          <h3>{{ card?.title || item?.name || '对象详情' }}</h3>
-          <p v-if="card?.displayAlias" class="dcim-alias">{{ card.displayAlias }}</p>
+          <h3 v-if="card?.title && card.title !== item?.name">{{ card.title }}</h3>
+          <p v-if="card?.displayAlias && card.displayAlias !== item?.name && card.displayAlias !== card.title" class="dcim-alias">{{ card.displayAlias }}</p>
           <p v-if="card?.note">{{ card.note }}</p>
           <p class="dcim-field-label">{{ card?.label || '当前读数' }}</p>
-          <div class="reading">{{ format(reading.value, card?.precision) }} <small v-if="reading.value !== null">{{ card?.unit }}</small></div>
+          <div class="reading" :class="{textual:typeof reading.value==='string'}">{{ format(reading.value, card?.precision) }} <small v-if="reading.value !== null">{{ card?.unit }}</small></div>
           <b class="status">{{ statusLabel(reading) }}</b>
           <p class="quality" :data-quality="reading.quality">{{ labels[reading.quality] }}<span v-if="reading.reason"> · {{ reading.reason }}</span></p>
           <p v-if="!card" class="dcim-unmapped">该对象尚未绑定设备数据。未绑定不代表正常，可在编辑器中完成配置后重新发布。</p>
           <dl v-if="card?.fields?.length">
             <template v-for="(field, index) in card.fields" :key="index">
               <dt>{{ field.label }}</dt>
-              <dd>{{ format(reading.fields?.[index]?.value ?? null, field.precision) }} {{ field.unit }} · {{ labels[reading.fields?.[index]?.quality ?? reading.quality] }}</dd>
+              <dd>{{ format(reading.fields?.[index]?.value ?? null, field.precision) }} {{reading.fields?.[index]?.value == null ? '' : field.unit}} · {{ labels[reading.fields?.[index]?.quality ?? (reading.quality==='live'?'no_data':reading.quality)] }}</dd>
             </template>
           </dl>
           <nav v-if="card?.links?.length" aria-label="设备相关链接">
             <a v-for="link in card.links" :key="link.url" :href="link.url" target="_blank" rel="noopener noreferrer">{{ link.label }}</a>
           </nav>
-          <div class="dcim-timestamp"><Database /><span>最后成功接收<small>{{ reading.receivedAt ? new Date(reading.receivedAt).toLocaleString('zh-CN', { hour12: false }) : '尚无接收记录' }}</small></span></div>
+          <div class="dcim-timestamp"><Database /><span>本次接收<small>{{ reading.receivedAt ? new Date(reading.receivedAt).toLocaleString('zh-CN', { hour12: false }) : '尚无接收记录' }}</small></span></div>
           <p v-if="reading.observedAt" class="dcim-observed">采集时间 {{ new Date(reading.observedAt).toLocaleString('zh-CN', { hour12: false }) }}</p>
         </article>
       </aside>
 
-      <section class="dcim-events" aria-label="越限与数据质量">
+      <section class="dcim-events" :class="{attention:attention.length}" aria-label="越限与数据质量">
         <div class="dcim-event-title"><AlertTriangle /><span>越限与数据质量</span><b>{{ attention.length }}</b></div>
         <div v-if="attention.length" class="dcim-event-list">
           <button v-for="event in attention" :key="event.node.id" @click="select(event.node.id, true)">
             <span :class="event.reading.status">{{ eventLabel(event.reading) }}</span><strong>{{ event.node.name }}</strong><small>{{ event.reading.reason || labels[event.reading.quality] }}</small>
           </button>
         </div>
-        <p v-else>当前无越限或数据异常<span>·</span>未绑定对象单独计数</p>
+        <p v-else>{{summary.live ? '当前未检测到越限或数据异常' : '当前没有实时读数'}}<span>·</span>未绑定对象单独计数</p>
       </section>
-      <div class="dcim-release-meta">发布版本 {{ doc.sceneVersionId || '预览草稿' }}<span>最后接收 {{ lastReceived ? new Date(lastReceived).toLocaleTimeString('zh-CN', { hour12: false }) : '—' }}</span></div>
+      <div class="dcim-release-meta">发布版本 {{ doc.sceneVersionId?.slice(0,8) || '预览草稿' }}<span>最后接收 {{ lastReceived ? new Date(lastReceived).toLocaleTimeString('zh-CN', { hour12: false }) : '—' }}</span></div>
     </main>
   </div>
 </template>

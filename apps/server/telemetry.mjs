@@ -68,6 +68,7 @@ function mapField(sample, b, source, now) {
   return {
     ...base,
     quality: 'live',
+    validUntil: Date.parse(observedAt ?? receivedAt) + b.maxAgeSeconds * 1000,
     reason: '',
     observedAt,
     value,

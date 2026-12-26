@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import Choice from './Choice.vue'
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { createEngine, type Engine } from '../../packages/scene-engine'
 import { layoutSelection, type LayoutOperation } from '../../packages/scene-engine/layout'
 import type { Model, Scene } from '../../packages/scene-contract'
-import type { Readings } from '../../packages/data-contract'
+import { labels, type Readings } from '../../packages/data-contract'
 import {
   Crosshair, Scan,
   House,
@@ -34,6 +34,7 @@ const props = defineProps<{
   environment?:Scene['environment']
   readings?: Readings
   presentation?:boolean
+  captions?: Record<string, string>
 }>()
 const emit = defineEmits<{
   pick: [id: string, additive?: boolean]
@@ -50,6 +51,58 @@ const metrics=ref({faces:0,calls:0,geometries:0,textures:0,lod:0,labels:0,attent
 const failures=ref(0)
 const failedAssets=new Map<string,string>()
 const snap = ref(true)
+const quality = ref<'eco' | 'balanced' | 'detail'>('balanced')
+const qualityNames = { eco: '流畅', balanced: '均衡', detail: '精细' } as const
+const motionQuery = matchMedia('(prefers-reduced-motion: reduce)')
+const reduceMotion = ref(motionQuery.matches)
+const cruise = ref(false)
+const pins = shallowRef(new Map<string, [number, number]>())
+const callouts = computed(() => {
+  const readings = props.readings ?? {}
+  const priority = (node: Model) => {
+    if (node.id === props.selected) return 0
+    const value = readings[node.id]
+    if (value?.status === 'critical' || value?.status === 'warning') return 1
+    return value?.quality === 'live' ? 2 : 3
+  }
+  const width = host.value?.clientWidth ?? 0
+  const gap = Math.min(230, Math.max(112, width * .075))
+  const result: {node: Model; x:number; y:number}[] = []
+  const candidates = props.nodes.filter(node =>
+    pins.value.has(node.id) && node.kind !== 'group' &&
+    (node.id === props.selected || node.kind === 'hotspot' || readings[node.id]?.quality !== 'unmapped')
+  )
+  for (const node of candidates.sort((a,b) => priority(a) - priority(b))) {
+    const [x, y] = pins.value.get(node.id)!
+    if (y < 80 + gap * .48 || x < gap/2 || x > width-gap/2 || result.some(pin => Math.abs(pin.x-x) < gap && Math.abs(pin.y-y) < gap*.58)) continue
+    result.push({node,x,y})
+    if (result.length === 5) break
+  }
+  return result
+})
+function signalColor(reading: Readings[string]) {
+  if (reading.quality === 'live') {
+    if (reading.status === 'critical') return 0xff5f6d
+    if (reading.status === 'warning') return 0xf2b756
+    if (reading.status === 'normal') return 0x49e6ae
+  }
+  if (['error','unauthorized','offline'].includes(reading.quality)) return 0xff7880
+  if (['no_data','stale'].includes(reading.quality)) return 0xffbf55
+  return 0x7891a5
+}
+function configureView() {
+  engine?.configureView(quality.value,reduceMotion.value,cruise.value)
+}
+function stopCruise() { cruise.value = false }
+function motionChanged() {
+  reduceMotion.value = motionQuery.matches
+  stopCruise()
+}
+function cycleQuality() {
+  quality.value = quality.value === 'balanced' ? 'detail' : quality.value === 'detail' ? 'eco' : 'balanced'
+}
+watch([quality, reduceMotion, cruise], configureView)
+watch(() => props.selected, stopCruise)
 const host = ref<HTMLElement>()
 const toolbar = ref<HTMLElement>()
 const problem = ref('')
@@ -70,6 +123,7 @@ function recount(){
  assetProblem.value=messages[messages.length-1]??''
 }
 function fail(msg:string,assetVersionId?:string){
+ stopCruise()
  if(assetVersionId){failedAssets.set(assetVersionId,msg);recount()}
  else problem.value=msg
  emit('failure',msg)
@@ -86,13 +140,14 @@ watch(
   () => [count.value, props.readings, props.selected, props.selection],
   () => {
     for (const [id, r] of Object.entries(props.readings ?? {})) {
-      engine?.mark(id, r.quality==='live'&&r.status === 'critical' ? 0xff5f6d : r.quality==='live'&&r.status === 'warning' ? 0xf2b756 : r.quality==='live'&&r.status === 'normal' ? 0x49e6ae : 0x7891a5)
+      engine?.mark(id, signalColor(r))
     }
     engine?.density(Object.entries(props.readings??{}).map(([id,reading])=>({id,attention:reading.quality!=='live'||reading.status!=='normal',distance:0})))
   },
   { deep: true },
 )
 onMounted(async () => {
+  motionQuery.addEventListener('change', motionChanged)
   unmountToolbar = mountToolbar(toolbar.value!)
   try {
     engine = createEngine(
@@ -104,8 +159,12 @@ onMounted(async () => {
       (n) => (count.value = n),
       (id,pos)=>{if(!props.placing)return false;emit('surface',id,pos);return true},
       (faces,calls,geometries,textures,optimization)=>{metrics.value={faces,calls,geometries,textures,...optimization}},
-      {presentation:props.presentation},
+      {
+        presentation: props.presentation,
+        project: props.presentation ? points => { pins.value = points } : undefined,
+      },
     )
+    if (props.presentation) configureView()
     sync()
     if (props.mode) {
       const module = await import('./gizmo')
@@ -118,6 +177,7 @@ onMounted(async () => {
   }
 })
 onBeforeUnmount(() => {
+  motionQuery.removeEventListener('change', motionChanged)
   unmountToolbar()
   gizmo?.dispose()
   engine?.dispose()
@@ -185,8 +245,18 @@ defineExpose({ focus })
 </script>
 <template>
   <section class="viewport">
-    <div class="render" ref="host" />
-    <div class="tools" ref="toolbar" role="toolbar" aria-label="场景画布工具" focusgroup="toolbar wrap" :inert="!!problem">
+    <div class="render" ref="host" @pointerdown="stopCruise" @wheel.passive="stopCruise" />
+    <template v-if="presentation && !problem">
+      <button v-for="{node,x,y} of callouts" :key="node.id"
+        class="model-tag" :style="{left:x+'px',top:y+'px'}" :aria-pressed="selected===node.id"
+        :data-status="readings?.[node.id]?.status" :data-quality="readings?.[node.id]?.quality"
+        @click="stopCruise();emit('pick',node.id)">
+        <span>{{node.name}}</span>
+        <b v-if="readings?.[node.id]?.quality === 'live' && readings[node.id].value != null" >{{captions?.[node.id]}}</b>
+        <small v-else>{{labels[readings?.[node.id]?.quality ?? 'loading']}} · —</small>
+      </button>
+    </template>
+    <div class="tools" ref="toolbar" @click.capture="($event.target as HTMLElement).closest('[data-cruise]') || stopCruise()" role="toolbar" aria-label="场景画布工具" focusgroup="toolbar wrap" :inert="!!problem">
       <slot />
       <template v-if="mode"
         ><i /><button title="吸附 · 0.1 米 / 15° / 0.1" :aria-pressed="snap" @click="snap = !snap">
@@ -198,13 +268,19 @@ defineExpose({ focus })
         <button title="水平居中" :disabled="!selected || locked || !!problem" @click="align(false)">
           <AlignCenter /></button
       ></template>
-      <i /><button title="聚焦 · F" aria-label="聚焦" @click="focus" :disabled="!selected || locked || !!problem">
+      <i v-if="mode" /><button :title="presentation ? '聚焦' : '聚焦 · F'" aria-label="聚焦" @click="focus" :disabled="!selected || locked || !!problem">
         <Crosshair />
       </button>
       <button title="全景" @click="engine?.fit()"><Scan/></button><button title="顶视图" @click="top" :disabled="!!problem"><PanelTop /></button>
       <button title="默认视角" @click="engine?.reset()" :disabled="!!problem"><House /></button>
       <button title="记住视角" aria-label="记住视角" v-if="mode" @click="saveCamera" :disabled="!!problem"><Camera /></button>
       <button title="保存相机书签" aria-label="保存相机书签" v-if="mode" @click="saveBookmark" :disabled="!!problem"><BookmarkPlus /></button>
+      <template v-if="presentation">
+        <i/>
+        <button :aria-label="'画质 · '+qualityNames[quality]" title="切换画质" @click="cycleQuality">画质 · {{qualityNames[quality]}}</button>
+        <button aria-label="减少动态" title="减少动态" :aria-pressed="reduceMotion" @click="reduceMotion=!reduceMotion">减少动态</button>
+        <button data-cruise :aria-label="cruise?'暂停巡航':'开始巡航'" :disabled="reduceMotion" :title="reduceMotion?'关闭减少动态后可巡航':'环绕当前视点'" :aria-pressed="cruise" @click="cruise=!cruise">{{cruise?'暂停巡航':'开始巡航'}}</button>
+      </template>
       <details v-if="mode || bookmarks?.length" class="bookmarks" @keydown.esc.stop="closeBookmarks" @focusout="leaveBookmarks">
         <summary title="相机书签">相机书签</summary>
         <div class="bookmark-list">

@@ -10,6 +10,7 @@ import { openStore } from '../apps/server/store.mjs'
 import { approved, fetchCollection, pointer, mapRecord } from '../apps/server/telemetry.mjs'
 import { startTest } from '../apps/test-api/index.mjs'
 import { valid, external } from '../packages/test-fixtures/generate.mjs'
+import { refreshReadings } from '../apps/studio/readings.ts'
 import { schema } from '../packages/scene-contract/index.ts'
 
 test('公开 Schema 对齐；JSON Pointer 转义、合法 0 / false、过期未知及无映射', () => {
@@ -30,7 +31,20 @@ test('公开 Schema 对齐；JSON Pointer 转义、合法 0 / false、过期未�
   for (const v of [0, false]) {
     const sample = { json: [{ id: 0, v }], quality: 'live', receivedAt: new Date().toISOString() }
     const config = { ...b, valueType: typeof v }
-    assert.equal(mapRecord(sample, config, 'x').value, v)
+    const reading = mapRecord(sample, config, 'x')
+    assert.equal(reading.value, v)
+    const deadline = Date.parse(sample.receivedAt) + 5000
+    const values = { A: { ...reading, fields: [reading] } }
+    assert.equal(refreshReadings(values, deadline - 1), values)
+    const expired = refreshReadings(values, deadline).A
+    assert.equal(expired.quality, 'stale')
+    assert.equal(expired.fields[0].quality, 'stale')
+    assert.equal(expired.value, null)
+    assert.equal(expired.status, 'unknown')
+    const captured = refreshReadings(values, deadline, true).A
+    assert.equal(captured.value, v)
+    assert.equal(captured.quality, 'stale')
+    assert.equal(captured.fields[0].status, 'unknown')
     const old = mapRecord(sample, config, 'x', Date.now() + 6000)
     assert.equal(old.quality, 'stale')
     assert.equal(old.status, 'unknown')

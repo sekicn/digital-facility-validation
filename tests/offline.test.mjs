@@ -91,6 +91,8 @@ test('P1-05 静态离线包无密钥、可查看且上游变化后不更新', { 
   await page.locator('.reading').filter({ hasText: '24.1' }).waitFor()
   await page.locator('footer').filter({ hasText: '1 / 1' }).waitFor()
   await page.locator('.dcim-connection').filter({ hasText: /离线.*非实时/ }).waitFor()
+  assert.equal(await page.locator('[data-metric=live] strong').innerText(), '0')
+  assert.equal(await page.locator('.quality').getAttribute('data-quality'), 'stale')
   await page.screenshot({ path: 'evidence/p1-offline-viewer.png' })
   const changed = await fetch(upstream.url + '/__test__/devices/A', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ temperature: 41.8 }) })
   assert.equal(changed.status, 200)

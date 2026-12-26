@@ -13,6 +13,7 @@ export interface Reading {
   status: 'normal' | 'warning' | 'critical' | 'unknown'
   fields?: Reading[]
   value: number | string | boolean | null
+  validUntil?: number
   observedAt: string | null
   receivedAt: string | null
   sourceSequence: number | null
