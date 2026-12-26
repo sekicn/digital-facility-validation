@@ -366,11 +366,14 @@ onBeforeUnmount(() => {
           <div class="reading" :class="{textual:typeof reading.value==='string'}">{{ format(reading.value, card?.precision) }} <small v-if="reading.value !== null">{{ card?.unit }}</small></div>
           <b class="status">{{ statusLabel(reading) }}</b>
           <p class="quality" :data-quality="reading.quality">{{ labels[reading.quality] }}<span v-if="reading.reason"> · {{ reading.reason }}</span></p>
-          <p v-if="!card" class="dcim-unmapped">该对象尚未绑定设备数据。未绑定不代表正常，可在编辑器中完成配置后重新发布。</p>
+          <p v-if="!card" class="dcim-unmapped">尚未绑定设备，状态未知。请在编辑器中绑定后重新发布。</p>
           <dl v-if="card?.fields?.length">
             <template v-for="(field, index) in card.fields" :key="index">
               <dt>{{ field.label }}</dt>
-              <dd>{{ format(reading.fields?.[index]?.value ?? null, field.precision) }} {{reading.fields?.[index]?.value == null ? '' : field.unit}} · {{ labels[reading.fields?.[index]?.quality ?? (reading.quality==='live'?'no_data':reading.quality)] }}</dd>
+              <dd>
+                <span>{{ format(reading.fields?.[index]?.value ?? null, field.precision) }} <small v-if="reading.fields?.[index]?.value != null">{{ field.unit }}</small></span>
+                <small>{{ labels[reading.fields?.[index]?.quality ?? (reading.quality==='live'?'no_data':reading.quality)] }}</small>
+              </dd>
             </template>
           </dl>
           <nav v-if="card?.links?.length" aria-label="设备相关链接">

@@ -148,8 +148,8 @@ function reuseDevice(id:string){
 const mappingIssue = computed(() => {
   const b = binding.value
   if (!b) return ''
-  if (!b.sourceVersion) return '请选择已批准的数据源，或联系 Owner 配置凭证。'
-  if (!b.externalDeviceId) return '填写来源中的设备 ID，例如 A。草稿可以稍后补全。'
+  if (!b.sourceVersion) return '选择数据源。缺少凭证时，请联系 Owner。'
+  if (!b.externalDeviceId) return '填写数据源中的设备 ID，例如 A。'
   for (const [key, label] of Object.entries(paths)) {
     const path = b[key as keyof typeof paths]
     if (path && (!path.startsWith('/') || /~(?![01])/.test(path) || path.length > 200))
@@ -157,7 +157,7 @@ const mappingIssue = computed(() => {
   }
   if (!Number.isFinite(b.threshold)) return '请输入数值阈值。'
   if (!Number.isInteger(b.maxAgeSeconds) || b.maxAgeSeconds < 2 || b.maxAgeSeconds > 86400)
-    return '有效期应为 2 至 86400 秒之间的整数。'
+    return '有效期须为整数，范围为 2 至 86400 秒。'
   if (b.rules?.some(rule => typeof rule.operand !== b.valueType || (b.valueType !== 'number' && rule.op !== 'eq')))
     return '检查优先规则的比较值类型，文本和布尔字段仅支持等于。'
   return ''
@@ -918,8 +918,11 @@ onBeforeUnmount(() => {
               @change="upload"
           /></label>
         </h2>
-        <label v-if="assets.length>4 || assetQuery" class="search"><Search/><input type="search" aria-label="搜索资产" placeholder="名称或标签" v-model="assetQuery"/></label>
-        <p v-if="assets.length && !visibleAssets.length" class="empty">未找到模型，试试其他名称或标签。</p>
+        <label v-if="assets.length>4 || assetQuery" class="search">
+          <Search/><input type="search" aria-label="搜索资产" placeholder="按名称或标签搜索" v-model="assetQuery"/>
+          <small v-if="assetQuery" role="status">{{ visibleAssets.length }} 个匹配</small>
+        </label>
+        <p v-if="assets.length && !visibleAssets.length" class="empty">换个名称或标签，或清空搜索。</p>
         <div class="library">
           <article v-for="a of visibleAssets" :key="a.id">
             <button class="tile" aria-label="加入场景" :title="'加入场景 · ' + a.name" @click="add(a)">
@@ -951,7 +954,10 @@ onBeforeUnmount(() => {
           <Layers />场景树 <small>{{ doc.nodes.length }}</small><span class="grow"/>
           <button title="新建分组" @click="group"><Folder/></button><button title="添加热点" :aria-pressed="placing" @click="placing=!placing"><MapPin/></button><button title="场景环境" @click="sceneSettings=!sceneSettings"><Settings2/></button>
         </h2>
-        <label class="search"><Search /><input placeholder="搜索对象" aria-label="搜索对象" v-model="query" /></label>
+        <label class="search">
+          <Search /><input type="search" placeholder="搜索对象" aria-label="搜索对象" v-model="query" />
+          <small v-if="query" role="status">{{ ordered.length }} 个匹配</small>
+        </label>
         <div class="tree-list">
 <div v-if="dragged" @dragover.prevent @drop.prevent="drop(null)" class="drop-target">移至场景根级</div>
 <div v-for="n in ordered" :key="n.id" class="tree-row" :style="{paddingLeft:parents(n).length*9+'px'}"
@@ -961,7 +967,7 @@ onBeforeUnmount(() => {
  <button :title="n.locked?'解锁':'锁定'" @click="n.locked=!n.locked"><component :is="n.locked?Lock:Unlock"/></button>
 </div>
         <p class="empty" v-if="!doc.nodes.length">从模型库选择缩略图，加入第一个场景对象。</p>
-        <p class="empty" v-else-if="query && !ordered.length">没有匹配“{{ query }}”的对象</p>
+        <p class="empty" v-else-if="query && !ordered.length">换个对象名称，或清空搜索。</p>
         </div>
         </section>
         <div class="left-footer">
@@ -1084,9 +1090,9 @@ onBeforeUnmount(() => {
             <button v-if="isOwner" class="outline" @click="sourceDialog?.showModal()"><Settings2/>管理数据源</button>
             <Choice v-if="presets.length" label="复用设备档案" :model-value="-1" @update:model-value="reuse" :options="[{value:-1,label:'选择档案'},...presets.map((p,i)=>({label:p.name,value:i}))]"/>
             <template v-if="devices.length"><Choice label="从设备目录绑定" :model-value="binding?.deviceInstanceId??''" @update:model-value="reuseDevice" :options="[{value:'',label:'选择设备实例'},...devices.map(d=>({value:d.id,label:d.displayAlias}))]"/></template>
-            <p v-if="!source&&!binding">请先登记已批准来源。</p>
+            <p v-if="!source&&!binding" class="mapping-hint">{{ isOwner ? '先在「管理数据源」中登记已批准的来源。' : '请联系 Owner 登记数据源。' }}</p>
             <button v-else-if="!binding" class="primary" @click="bind"><Database/>绑定设备</button>
-            <p v-if="!binding" class="mapping-hint">选择设备后，用「测试映射」核对真实返回的字段、单位和状态。</p>
+            <p v-if="source && !binding" class="mapping-hint">绑定后，点击「测试映射」核对读数和状态。</p>
             <template v-else-if="binding">
               <template v-if="tab === '数据绑定'"
                 ><label
@@ -1095,7 +1101,7 @@ onBeforeUnmount(() => {
                 <Choice label="数据源" v-model="binding.sourceVersion" :options="[{value:null,label:'待配置凭证'},...sources.map(s=>({value:s.id,label:s.label}))]"/>
               <p v-if="binding.sourceVersion===defaultSource" class="mapping-hint">本机测试来源 · 泵 A/B、缓冲罐 C。默认温度字段为 /metrics/temperature，可改配压力、流量或液位。</p>
               <h3 class="section">字段映射</h3>
-              <p>集合留空读取根数组。用 / 分隔层级，设备和读数路径相对于单条记录。</p>
+              <p class="mapping-hint"><template v-if="bindingMode!=='device'">返回根数组时，集合路径留空。</template>设备和读数路径从单条记录开始，用 / 分隔层级。</p>
                 <label v-for="(label, k) of paths" :key="k" v-show="k!=='itemsPath'||bindingMode!=='device'"
                   >{{ label }}<input v-model.trim="binding[k]" placeholder="/…"
                 /></label>
@@ -1113,7 +1119,7 @@ onBeforeUnmount(() => {
                   >越限 ≥<input type="number" step="any" v-model.number="binding.threshold"
                 /></label>
               </div>
-              <p v-if="binding.rules?.length" class="mapping-hint">已启用 {{binding.rules.length}} 条优先规则，按顺序取首个命中结果，默认阈值暂停使用。</p>
+              <p v-if="binding.rules?.length" class="mapping-hint">按顺序匹配 {{binding.rules.length}} 条规则。首条命中即生效，默认阈值已停用。</p>
               <p v-else-if="binding.valueType==='number' && Number.isFinite(binding.threshold)" class="threshold-note">
                 {{binding.label || '读数'}} ≥ {{binding.threshold}} {{binding.unit}} 时显示越限
               </p>
@@ -1149,18 +1155,20 @@ onBeforeUnmount(() => {
               <label
                 >有效期（秒）<input type="number" min="2" max="86400" v-model.number="binding.maxAgeSeconds"
               /></label>
-              <p class="mapping-hint" role="status" v-if="mappingIssue">{{mappingIssue}}</p>
-              <div class="row mapping-actions">
-                <button class="primary" :disabled="busy || !!mappingIssue" @click="action(testBinding)">测试映射</button
-                ><button @click="unbind">解除绑定</button><button @click="action(presetSave)">保存为档案</button>
-              </div>
+              <p v-if="mappingIssue" id="mapping-issue" class="mapping-issue" role="status">{{ mappingIssue }}</p>
+              <button class="primary mapping-test" :disabled="busy || !!mappingIssue" :aria-describedby="mappingIssue ? 'mapping-issue' : undefined" @click="action(testBinding)">测试映射</button>
               <output v-if="result" class="mapping-result" :data-quality="result.quality">
                 <small>单次测试 · {{ result.receivedAt ? new Date(result.receivedAt).toLocaleTimeString('zh-CN',{hour12:false}) : '—' }}</small>
-                <strong>{{ result.value ?? '—' }} {{result.value==null?'':binding.unit}}</strong>
+                <strong>{{ result.value ?? '—' }} <small v-if="result.value != null">{{ binding.unit }}</small></strong>
                 {{ result.quality==='live' ? '测试时为实时数据' : labels[result.quality] }}
                 {{result.status==='critical'?' · 越限':result.status==='warning'?' · 告警':result.status==='normal'?' · 正常':''}}
-                {{ result.reason }} <span v-if="result.diagnostics?.httpStatus">HTTP {{result.diagnostics.httpStatus}} · {{result.diagnostics.durationMs}} ms</span></output
-              >
+                {{ result.reason }}
+                <small v-if="result.diagnostics?.httpStatus">HTTP {{result.diagnostics.httpStatus}} · {{result.diagnostics.durationMs}} ms</small>
+              </output>
+              <div class="row mapping-actions">
+                <button @click="action(presetSave)">保存为档案</button>
+                <button class="outline" @click="unbind">解除绑定</button>
+              </div>
               <pre v-if="result?.diagnostics?.sample">{{result.diagnostics.sample}}</pre>
             </template>
           </template>
