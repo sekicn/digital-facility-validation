@@ -919,7 +919,8 @@ onBeforeUnmount(() => {
           /></label>
         </h2>
         <label v-if="assets.length>4 || assetQuery" class="search">
-          <Search/><input type="search" aria-label="搜索资产" placeholder="按名称或标签搜索" v-model="assetQuery"/>
+          <Search/><input type="search" aria-label="搜索资产" placeholder="按名称或标签搜索" v-model="assetQuery"
+            @keydown.esc.stop="!$event.isComposing && (assetQuery = '')"/>
           <small v-if="assetQuery" role="status">{{ visibleAssets.length }} 个匹配</small>
         </label>
         <p v-if="assets.length && !visibleAssets.length" class="empty">换个名称或标签，或清空搜索。</p>
@@ -955,7 +956,8 @@ onBeforeUnmount(() => {
           <button title="新建分组" @click="group"><Folder/></button><button title="添加热点" :aria-pressed="placing" @click="placing=!placing"><MapPin/></button><button title="场景环境" @click="sceneSettings=!sceneSettings"><Settings2/></button>
         </h2>
         <label class="search">
-          <Search /><input type="search" placeholder="搜索对象" aria-label="搜索对象" v-model="query" />
+          <Search /><input type="search" placeholder="搜索对象" aria-label="搜索对象" v-model="query"
+            @keydown.esc.stop="!$event.isComposing && (query = '')" />
           <small v-if="query" role="status">{{ ordered.length }} 个匹配</small>
         </label>
         <div class="tree-list">

@@ -150,6 +150,58 @@ async function checkPresentationLayout(page, width, height) {
   assert.deepEqual(problems, [], `${width}x${height} 大屏布局`)
 }
 
+test('搜索框 Esc 清空搜索并保留热点放置模式', { timeout: 45000 }, async t => {
+  const { login } = await fixture(t)
+  const page = await login()
+  await button(page, '使用机房空间样板').click()
+  await page.getByLabel('搜索资产', { exact: true }).waitFor()
+  const placing = page.getByTitle('添加热点', { exact: true })
+  await placing.click()
+  for (const name of ['搜索对象', '搜索资产']) {
+    const input = page.getByLabel(name, { exact: true })
+    await input.fill('机柜')
+    await input.press('Escape')
+    assert.equal(await input.inputValue(), '')
+    assert.ok(await input.evaluate(element => element === document.activeElement))
+    assert.equal(await placing.getAttribute('aria-pressed'), 'true')
+  }
+  await placing.press('Escape')
+  assert.equal(await placing.getAttribute('aria-pressed'), 'false')
+})
+
+test('附加流量缺失计入告警，主指标仍显示真实状态，同一对象只计一次', { timeout: 90000 }, async t => {
+  const { login, newPage, put } = await fixture(t)
+  const editor = await login()
+  await createTemplate(editor, 'pump', true)
+  await button(editor, '配置首台设备').click()
+  await bind(editor)
+  await configureMetric(editor, {
+    path: '/metrics/dischargePressure', label: '出口压力', unit: 'MPa', threshold: 0.8, precision: 2,
+    supplement: { label: '瞬时流量', path: '/metrics/flowRate', unit: 'm³/h' },
+  })
+  const viewer = await newPage()
+  viewer.setDefaultTimeout(15000)
+  await viewer.goto(await publish(editor))
+  const count = viewer.locator('[data-metric=attention] strong')
+  const events = viewer.locator('.dcim-event-list button')
+  await viewer.locator('.dcim-detail dl').filter({ hasText: '128' }).waitFor()
+  assert.equal(await count.innerText(), '0')
+  await put({ mode: 'missing-flow' })
+  await events.filter({ hasText: /瞬时流量.*无数据/ }).waitFor()
+  assert.equal(await count.innerText(), '1')
+  assert.equal(await viewer.locator('.dcim-detail .status').innerText(), '正常')
+  assert.equal(await viewer.locator('.dcim-detail .quality').getAttribute('data-quality'), 'live')
+  await put({ mode: 'missing-flow', dischargePressure: 0.86 })
+  await events.filter({ hasText: '越限' }).waitFor()
+  assert.match(await events.innerText(), /瞬时流量.*无数据/)
+  assert.equal(await events.count(), 1)
+  assert.equal(await count.innerText(), '1')
+  await put({ mode: 'ok', dischargePressure: 0.42 })
+  await events.waitFor({ state: 'detached' })
+  assert.equal(await count.innerText(), '0')
+  await viewer.close()
+})
+
 test('首项目指引直接创建模板，并为内置测试来源提供可验证的映射默认值', { timeout: 90000 }, async (t) => {
   const { login } = await fixture(t)
   const page = await login()

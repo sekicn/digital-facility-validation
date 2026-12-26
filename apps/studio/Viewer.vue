@@ -75,29 +75,34 @@ const captions = computed(() => Object.fromEntries(monitoredNodes.value.map(node
 const item = computed(() => doc.value?.nodes.find((node) => node.id === selected.value))
 const card = computed(() => cardFor(item.value))
 const reading = computed(() => readingFor(item.value))
+function needsAttention(value: Reading) {
+  return ['warning', 'critical'].includes(value.status) ||
+    ['stale', 'offline', 'error', 'unauthorized', 'no_data'].includes(value.quality)
+}
+const attention = computed(() => monitoredNodes.value.flatMap(node => {
+  const primary = readingFor(node)
+  const issues: string[] = []
+  let alert = needsAttention(primary) ? primary : undefined
+  for (const [index, field] of (cardFor(node)?.fields ?? []).entries()) {
+    const value = primary.fields?.[index] ?? (primary.quality === 'live' ? unavailable('no_data') : undefined)
+    if (!value || !needsAttention(value)) continue
+    alert ??= value
+    issues.push(field.label + ' · ' + eventLabel(value))
+  }
+  if (!alert) return []
+  if (primary.reason) issues.push(primary.reason)
+  return [{ node, reading: alert, detail: issues.join('；') || labels[alert.quality] }]
+}))
 const summary = computed(() => {
   const readings = monitoredNodes.value.map((node) => readingFor(node))
   return {
     total: monitoredNodes.value.length,
     live: readings.filter((reading) => reading.quality === 'live').length,
     normal: readings.filter((reading) => reading.quality === 'live' && reading.status === 'normal').length,
-    attention: readings.filter(
-      (reading) =>
-        ['warning', 'critical'].includes(reading.status) ||
-        ['stale', 'offline', 'error', 'unauthorized', 'no_data'].includes(reading.quality),
-    ).length,
+    attention: attention.value.length,
     pending: readings.filter((reading) => reading.quality === 'unmapped').length,
   }
 })
-const attention = computed(() =>
-  monitoredNodes.value
-    .map((node) => ({ node, reading: readingFor(node) }))
-    .filter(
-      ({ reading }) =>
-        ['warning', 'critical'].includes(reading.status) ||
-        ['stale', 'offline', 'error', 'unauthorized', 'no_data'].includes(reading.quality),
-    ),
-)
 const lastReceived = computed(() => {
   const stamps = Object.values(values.value)
     .map((reading) => reading.receivedAt)
@@ -388,7 +393,7 @@ onBeforeUnmount(() => {
         <div class="dcim-event-title"><AlertTriangle /><span>越限与数据质量</span><b>{{ attention.length }}</b></div>
         <div v-if="attention.length" class="dcim-event-list">
           <button v-for="event in attention" :key="event.node.id" @click="select(event.node.id, true)">
-            <span :class="event.reading.status">{{ eventLabel(event.reading) }}</span><strong>{{ event.node.name }}</strong><small>{{ event.reading.reason || labels[event.reading.quality] }}</small>
+            <span :class="event.reading.status">{{ eventLabel(event.reading) }}</span><strong>{{ event.node.name }}</strong><small :title="event.detail">{{ event.detail }}</small>
           </button>
         </div>
         <p v-else>{{summary.live ? '当前未检测到越限或数据异常' : '当前没有实时读数'}}<span>·</span>未绑定对象单独计数</p>

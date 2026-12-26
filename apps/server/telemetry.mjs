@@ -183,7 +183,9 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
       schedule()
       return sample
     }
-    pending = (fetchSample?fetchSample():fetchCollection(url,key)).then((data) => {
+    const request = (fetchSample?fetchSample():fetchCollection(url,key)).then((data) => {
+      // A credential change detached this request. Its callers need the replacement sample too.
+      if (pending !== request) return poll()
       const now = Date.now()
       failures = data.quality === 'live' ? 0 : failures + 1
       if (!failures) lastSuccess = new Date(now).toISOString()
@@ -201,7 +203,17 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
       schedule()
       return sample
     })
-    return pending
+    pending = request
+    return request
+  }
+  function invalidate() {
+    const refresh = pending || subscribers || clients.size
+    clearTimeout(timer)
+    pending = null
+    sample = undefined
+    due = failures = 0
+    lastSuccess = null
+    if (refresh) void poll()
   }
   function open(res, release, scene, until) {
     const bindings = new Map(scene.bindings.map((b) => [b.id, b]))
@@ -222,9 +234,11 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
     function push() {
       if (until <= Date.now() || res.writableLength > 131072) return close()
       const changes = {}
+      // Never share authorization across connections or ticks, including denials.
+      const sources = new Map()
       for (const n of scene.nodes) {
         const b=bindings.get(n.bindingId??(n.inherit?parents.get(n.parentId)?.bindingId:null))
-        let reading=resolveReading?resolveReading(b):mapRecord(sample,b,source)
+        let reading=resolveReading?resolveReading(b,sources):mapRecord(sample,b,source)
         if (reading.observedAt) {
           const stamp = Date.parse(reading.observedAt)
           if (stamp < observed.get(n.id)) reading = unavailable('stale', '时间戳乱序')
@@ -251,6 +265,7 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
   }
   return {
     poll,
+    invalidate,
     reading:()=>sample,
     attach(){
      subscribers++
@@ -331,15 +346,22 @@ export function createScheduler({store,testUrl,testKey,testPeriod,policy,box,aud
   return {...row,...rule,protocol,test,period:test?testPeriod:row.period,
    onPolicyDeny(kind){audit('ssrf.'+kind,'denied','source:'+id)}}
  }
- function canRead(b){
-  if(!b?.sourceVersion)return false
-  const c=config(b.sourceVersion)
-  if(!c||c.requires_secret&&!c.secret)return false
-  try{if(c.secret)box.open(c.id,c.secret)}catch{return false}
-  return true
+ function authorizedSource(id, sources){
+  if(!id)return
+  if(sources?.has(id))return sources.get(id)
+  const c=config(id)
+  let allowed=c && (!c.requires_secret || !!c.secret)
+  if(allowed && c.secret){
+   try{box.open(c.id,c.secret)}catch{allowed=false}
+  }
+  const approved=allowed?c:undefined
+  sources?.set(id,approved)
+  return approved
  }
- function task(b){
-  const c=config(b.sourceVersion)
+ function canRead(b){
+  return !!authorizedSource(b?.sourceVersion)
+ }
+ function task(b,c){
   if(!c)return
   const streaming=c.protocol!=='rest'
   const id=c.id+(!streaming&&c.mode==='device'?':'+b.externalDeviceId:'')
@@ -374,11 +396,20 @@ export function createScheduler({store,testUrl,testKey,testPeriod,policy,box,aud
   tasks.set(id,record)
   return record
  }
- function resolveReading(binding){
+ function release(record){
+  record.users--
+  record.used=Date.now()
+  if(record.adapter&&!record.users){
+   record.adapter.close()
+   tasks.delete(record.key)
+  }
+ }
+ function resolveReading(binding,sources){
   if(!binding)return unavailable('unmapped')
   if(!binding.sourceVersion)return unavailable('unmapped','待配置凭证')
-  if(!canRead(binding))return unavailable('unauthorized','来源未批准或待配置凭证')
-  const record=task(binding)
+  const source=authorizedSource(binding.sourceVersion,sources)
+  if(!source)return unavailable('unauthorized','来源未批准或待配置凭证')
+  const record=task(binding,source)
   const sample=record?.adapter?record.adapter.current(binding.externalDeviceId):record?.hub.reading()
   return mapRecord(sample,binding,binding.sourceVersion)
  }
@@ -386,9 +417,9 @@ export function createScheduler({store,testUrl,testKey,testPeriod,policy,box,aud
   resolveReading,
   onOpen(scene){
    const retained=new Map()
+   const sources=new Map()
    for(const b of scene.bindings){
-    if(!canRead(b))continue
-    const record=task(b)
+    const record=task(b,authorizedSource(b.sourceVersion,sources))
     if(!record||retained.has(record))continue
     record.users++
     retained.set(record,record.attach())
@@ -396,12 +427,7 @@ export function createScheduler({store,testUrl,testKey,testPeriod,policy,box,aud
    return ()=>{
     for(const [record,detach] of retained){
      detach()
-     record.users--
-     record.used=Date.now()
-     if(record.adapter&&!record.users){
-      record.adapter.close()
-      tasks.delete(record.key)
-     }
+     release(record)
     }
    }
   },
@@ -419,32 +445,39 @@ export function createScheduler({store,testUrl,testKey,testPeriod,policy,box,aud
   },
   async snapshot(scene){
    const pending=new Map(),retained=new Set()
-   for(const b of scene.bindings){
-    if(!canRead(b))continue
-    const record=task(b)
-    if(!record)continue
-    retained.add(record)
-    const key=record.key+':'+b.externalDeviceId
-    if(pending.has(key))continue
-    if(record.adapter){
-     record.adapter.start()
-     pending.set(key,record.adapter.waitFor(b.externalDeviceId))
-    }else pending.set(key,record.hub.poll())
+   try{
+    for(const b of scene.bindings){
+     const record=task(b,authorizedSource(b.sourceVersion))
+     if(!record)continue
+     if(!retained.has(record)){
+      record.users++
+      retained.add(record)
+     }
+     const key=record.key+':'+b.externalDeviceId
+     if(pending.has(key))continue
+     if(record.adapter){
+      record.adapter.start()
+      pending.set(key,record.adapter.waitFor(b.externalDeviceId))
+     }else pending.set(key,record.hub.poll())
+    }
+    await Promise.all(pending.values())
+    const bindings=new Map(scene.bindings.map(b=>[b.id,b])),parents=new Map(scene.nodes.map(n=>[n.id,n])),readings={}
+    const sources=new Map()
+    for(const n of scene.nodes){
+     const b=bindings.get(n.bindingId??(n.inherit?parents.get(n.parentId)?.bindingId:null))
+     readings[n.id]=resolveReading(b,sources)
+    }
+    return readings
+   }finally{
+    for(const record of retained)release(record)
    }
-   await Promise.all(pending.values())
-   for(const record of retained)if(record.adapter&&!record.users){
-    record.adapter.close()
-    tasks.delete(record.key)
-   }
-   const bindings=new Map(scene.bindings.map(b=>[b.id,b])),parents=new Map(scene.nodes.map(n=>[n.id,n])),readings={}
-   for(const n of scene.nodes){
-    const b=bindings.get(n.bindingId??(n.inherit?parents.get(n.parentId)?.bindingId:null))
-    readings[n.id]=resolveReading(b)
-   }
-   return readings
   },
   reset(id){
-   for(const record of tasks.values())if(record.sourceId===id&&record.adapter){
+   for(const record of tasks.values())if(record.sourceId===id){
+    if(record.hub){
+     record.hub.invalidate()
+     continue
+    }
     record.adapter.close()
     const c=config(id)
     if(!c||c.protocol==='rest')continue
@@ -455,24 +488,26 @@ export function createScheduler({store,testUrl,testKey,testPeriod,policy,box,aud
    }
   },
   async test(b,actor='owner',ip=''){
-   if(!canRead(b)){
+   const source=authorizedSource(b.sourceVersion)
+   if(!source){
     audit('source.test','error','device:'+b.deviceInstanceId,actor,ip)
     return {...unavailable('unauthorized','来源未批准或待配置凭证'),diagnostics:{}}
    }
-   const t=task(b)
+   const t=task(b,source)
    if(!t){
     audit('source.test','error','device:'+b.deviceInstanceId,actor,ip)
     return {...unavailable('offline','调度容量已满'),diagnostics:{}}
    }
-   t.used=Date.now()
-   t.adapter?.start()
-   const sample=await (t.adapter?t.adapter.waitFor(b.externalDeviceId):t.hub.poll())
+   t.users++
+   let sample
+   try{
+    t.adapter?.start()
+    sample=await (t.adapter?t.adapter.waitFor(b.externalDeviceId):t.hub.poll())
+   }finally{
+    release(t)
+   }
    const reading=mapRecord(sample,b,b.sourceVersion)
    const diagnostic=diagnosticSample(sample,b)
-   if(t.adapter&&!t.users){
-    t.adapter.close()
-    tasks.delete(t.key)
-   }
    audit('source.test',reading.quality==='live'?'success':'error','device:'+b.deviceInstanceId,actor,ip)
    return {...reading,diagnostics:{httpStatus:sample?.httpStatus,durationMs:sample?.durationMs,sample:diagnostic.text,truncated:diagnostic.truncated}}
   },

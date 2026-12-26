@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
+import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
 import { createApp } from '../apps/server/index.mjs'
+import { createScheduler } from '../apps/server/telemetry.mjs'
+import { secretBox, sourcePolicy } from '../apps/server/sources.mjs'
 import { openStore } from '../apps/server/store.mjs'
 import { startStreamFixture } from '../apps/test-api/stream-fixture.mjs'
 
@@ -24,6 +28,109 @@ function binding(sourceVersion, mode = 'device') {
 function record(temperature) {
   return { id: 'A', metrics: { temperature }, time: new Date().toISOString() }
 }
+
+function schedulerFor(t, endpoint, protocol, secret) {
+  const box = secretBox(randomBytes(32).toString('base64'))
+  const source = { id: randomUUID(), endpoint, protocol, mode: 'collection', period: 60000, requires_secret: true }
+  source.secret = box.seal(source.id, secret)
+  const policy = sourcePolicy(JSON.stringify([{ endpoint, protocol, mode: source.mode, addresses: ['127.0.0.1'] }]))
+  const lookups = t.mock.fn(id => id === source.id ? source : undefined)
+  const scheduler = createScheduler({ store: { sourceConfig: lookups }, policy, box })
+  t.after(() => scheduler.close())
+  return { scheduler, source, box, lookups, card: binding(source.id, 'collection') }
+}
+
+test('离线快照在没有订阅者时保留 SSE 采样并释放上游', { timeout: 10000 }, async t => {
+  const fixture = await startStreamFixture()
+  t.after(() => fixture.close())
+  const { scheduler, card } = schedulerFor(t, fixture.sse, 'sse', fixture.secret)
+  const snapshot = scheduler.snapshot({ bindings: [card], nodes: [{ id: 'pump', bindingId: card.id }] })
+  await waitFor(() => fixture.counters.sseClients === 1)
+  fixture.sendSse({ items: [record(26.4)] })
+  const { pump } = await snapshot
+  assert.equal(pump.quality, 'live')
+  assert.equal(pump.value, 26.4)
+  await waitFor(() => fixture.counters.sseClients === 0)
+})
+
+async function restSource(t, handler) {
+  const server = createServer(handler)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  return 'http://127.0.0.1:' + server.address().port + '/devices'
+}
+
+test('REST 更换凭证清除缓存，旧请求与新请求均只返回新采样', { timeout: 10000 }, async t => {
+  const keys = [randomUUID(), randomUUID(), randomUUID()]
+  const requests = []
+  const delayed = Promise.withResolvers()
+  const endpoint = await restSource(t, (req, res) => {
+    const index = keys.findIndex(key => req.headers.authorization === 'Bearer ' + key)
+    requests.push(index)
+    const send = () => {
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ items: [record(20 + index)] }))
+    }
+    if (index === 1) delayed.resolve(send)
+    else send()
+  })
+  const { scheduler, source, box, card } = schedulerFor(t, endpoint, 'rest', keys[0])
+  assert.equal((await scheduler.test(card)).value, 20)
+  source.secret = box.seal(source.id, keys[1])
+  scheduler.reset(source.id)
+  const previous = scheduler.test(card)
+  const finishPrevious = await delayed.promise
+  source.secret = box.seal(source.id, keys[2])
+  scheduler.reset(source.id)
+  const current = scheduler.test(card)
+  finishPrevious()
+  assert.equal((await previous).value, 22)
+  assert.equal((await current).value, 22)
+  assert.equal((await scheduler.test(card)).value, 22)
+  assert.deepEqual(requests, [0, 1, 2])
+})
+
+test('SSE 同源授权仅复用一轮，下一轮与其他连接独立检查', async t => {
+  const endpoint = await restSource(t, (_, res) => {
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify({ items: [record(24)] }))
+  })
+  const { scheduler, source, box, lookups, card } = schedulerFor(t, endpoint, 'rest', randomUUID())
+  assert.equal((await scheduler.test(card)).quality, 'live')
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const decrypt = t.mock.method(box, 'open')
+  const bindings = [card, { ...card, id: randomUUID() }]
+  const nodes = bindings.map((b, i) => ({ id: 'pump' + i, bindingId: b.id }))
+  function connect(id) {
+    const events = []
+    const response = Object.assign(new EventEmitter(), {
+      write: chunk => events.push(JSON.parse(chunk.split('data: ')[1])),
+      end() {},
+    })
+    scheduler.open(response, id, { bindings, nodes }, Date.now() + 60000)
+    return events
+  }
+  const first = connect('first')
+  assert.equal(first[0].pump0.value, 24)
+  lookups.mock.resetCalls()
+  decrypt.mock.resetCalls()
+  t.mock.timers.tick(250)
+  assert.equal(lookups.mock.callCount(), 1)
+  assert.equal(decrypt.mock.callCount(), 1)
+  source.secret = null
+  const second = connect('second')
+  assert.equal(second[0].pump0.quality, 'unauthorized')
+  lookups.mock.resetCalls()
+  t.mock.timers.tick(250)
+  assert.equal(lookups.mock.callCount(), 2)
+  assert.equal(first.at(-1).pump0.quality, 'unauthorized')
+  assert.equal(first.at(-1).pump1.quality, 'unauthorized')
+  scheduler.close('first')
+  scheduler.close('second')
+})
 async function appFor(t, fixture) {
   const dir = mkdtempSync(join(tmpdir(), 'studio-streaming-'))
   const owner = randomUUID()
