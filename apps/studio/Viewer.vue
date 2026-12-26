@@ -155,7 +155,7 @@ function fullscreenChanged() {
 }
 function viewerKeys(event: KeyboardEvent) {
   if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return
-  if (event.key === 'Escape' && displayMode.value === 'immersive') {
+  if (event.key === 'Escape' && fullscreen.value) {
     void toggleFullscreen()
     return
   }

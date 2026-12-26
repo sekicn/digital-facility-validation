@@ -1,0 +1,232 @@
+#app > header {
+  min-height: 54px;
+  padding: 0 var(--space-4);
+  gap: 6px;
+}
+#app > header strong {
+  font-size: 15px;
+}
+#app > header .project-switch {
+  color: var(--muted);
+  background: var(--panel-raised);
+}
+#app > header .title {
+  font-size: 14px;
+  width: clamp(115px, 13vw, 205px);
+}
+.save-state {
+  color: var(--success);
+}
+.save-state.pending {
+  color: var(--muted);
+}
+.save-state.trouble,
+.notice.conflict {
+  color: var(--warning);
+}
+.notice.conflict {
+  background: #352c22;
+  border-bottom: 1px solid #685531;
+}
+@media (min-width: 1181px) {
+  main:has(.left):not(.collapsed) {
+    grid-template-columns: clamp(236px, 18vw, 300px) minmax(0, 1fr) clamp(302px, 22vw, 372px);
+  }
+}
+.left h2,
+.right > h2 {
+  font-size: 14px;
+}
+.left h2 small {
+  font:
+    500 11px/19px ui-monospace,
+    monospace;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--panel-hover);
+}
+.left .tile {
+  background: radial-gradient(ellipse at 50% 80%, #93a6be, #dae5f2);
+  border-radius: 9px;
+}
+.tile .asset-version {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  background: #102038cf;
+  color: white;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10px;
+}
+.library summary {
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.tree-list .node {
+  font-size: 13px;
+  min-height: 35px;
+}
+.tree-list .node[aria-pressed='true'] {
+  background: #223958;
+  box-shadow: inset 3px 0 #80afff;
+  color: #e4efff;
+}
+.tree-list .node .linked {
+  margin-left: auto;
+  color: var(--accent);
+  width: 13px;
+}
+.left-footer summary {
+  font-size: 12px;
+  padding: 7px 0;
+}
+.right {
+  scroll-padding: 48px;
+}
+.right > label,
+.right > .choice label,
+.right > .row label,
+.right p,
+.right summary {
+  font-size: 12px;
+}
+.right > h2 {
+  font-size: 15px;
+}
+.right > .tabs {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--panel);
+  padding-block: 5px;
+}
+.right > .tabs button {
+  font-size: 13px;
+  border-radius: 6px;
+  border: 0;
+}
+.right > .tabs button[aria-pressed='true'] {
+  background: #273f62;
+  color: #d8eaff;
+}
+.right > section .row label {
+  font-size: 12px;
+  color: #ff98a1;
+}
+.right > section .row label:nth-child(2) {
+  color: #78d8b5;
+}
+.right > section .row label:nth-child(3) {
+  color: #92bcff;
+}
+.right .section {
+  font-size: 13px;
+}
+.onboarding.compact {
+  padding: 10px 14px 12px;
+  margin-bottom: 2px;
+  background: #172231;
+}
+.compact .guide-heading {
+  align-items: center;
+}
+.compact .guide-heading h2 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.compact .guide-steps {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+.compact .guide-steps li {
+  gap: 4px;
+  align-items: center;
+}
+.compact .guide-steps p,
+.compact .guide-steps li::after,
+.compact .guide-help {
+  display: none;
+}
+.compact .guide-steps li span {
+  min-width: 0;
+  display: flex;
+}
+.compact .guide-steps strong {
+  font-size: 11px;
+}
+.compact .guide-steps svg {
+  width: 13px;
+  height: 13px;
+}
+.compact .guide-action,
+.bind-link {
+  width: 100%;
+  margin-top: 4px;
+}
+.right .mapping-actions {
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.mapping-hint,
+.threshold-note {
+  margin: 10px 0;
+  padding: 9px;
+  border-radius: 6px;
+  background: var(--tint);
+  color: #c0d7ff;
+}
+.threshold-note {
+  color: var(--warning);
+  background: #332b21;
+}
+.boolean-rule {
+  display: flex;
+  gap: 20px;
+}
+.boolean-rule label {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+}
+.mapping-result {
+  padding: 12px;
+  background: var(--field);
+  border-radius: 8px;
+  border-left: 3px solid var(--warning);
+  margin-top: 10px;
+}
+.mapping-result strong {
+  font-size: 21px;
+  display: block;
+  overflow-wrap: anywhere;
+}
+.mapping-result[data-quality='live'] {
+  border-color: var(--accent);
+}
+.right details[open] {
+  padding: 10px;
+  background: var(--panel-raised);
+  border-radius: var(--radius);
+}
+.right summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+@media (min-width: 1580px) {
+  .left .library-panel {
+    height: 36vh;
+  }
+  .left .tile {
+    height: 94px;
+  }
+  .right > label,
+  .right > .choice label,
+  .right > .row label,
+  .right p,
+  .right summary {
+    font-size: 13px;
+  }
+}

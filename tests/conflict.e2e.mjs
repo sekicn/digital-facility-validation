@@ -122,6 +122,8 @@ test('AC-06/08 离线草稿保留并在 online 后自动保存、确认后清理
     (value) => value.draft.name === '离线后自动恢复',
   )
   assert.equal(recovered.draft.name, '离线后自动恢复', 'online 后无需手动保存')
+  // The workspace GET can observe the SQLite write before the browser commits its IndexedDB cleanup.
+  await page.locator('header').filter({ hasText: '已保存 · r' }).waitFor()
   assert.equal(await readLocalDraft(page, sceneId), undefined, '服务器确认后才清理本地草稿')
 })
 

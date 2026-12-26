@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import Choice from './Choice.vue'
-import { ref, computed, onMounted, watch, onBeforeUnmount } from 'vue'
+import './workbench.css'
+import { ref, nextTick, computed, onMounted, watch, onBeforeUnmount } from 'vue'
 import {ancestors,reparent,tree} from '../../packages/scene-engine/tree'
 import {Eye,EyeOff,Lock,Unlock,MapPin,Folder,Settings2} from 'lucide-vue-next'
 import {readDraft,saveDraft,clearDraft} from './drafts'
@@ -57,6 +58,10 @@ interface Workspace {
 }
 const doc = ref<Scene>()
 const assets = ref<Asset[]>([])
+const assetQuery = ref('')
+const visibleAssets = computed(() => assets.value.filter(asset =>
+  (asset.name + ' ' + (asset.tags ?? '')).toLowerCase().includes(assetQuery.value.trim().toLowerCase())))
+const inspector = ref<HTMLElement>()
 const releases = ref<Workspace['releases']>([])
 const source=ref('')
 const sources=ref<Workspace['sources']>([]),presets=ref<Workspace['presets']>([])
@@ -67,6 +72,8 @@ const sourceForm=ref({endpoint:'',label:'',mode:'collection' as 'collection'|'de
 watch(()=>sourceForm.value.protocol,(protocol)=>{if(['sse','ws'].includes(protocol))sourceForm.value.mode='collection'})
 const secret=ref(''),selectedSource=ref('')
 const releaseDays=ref(1)
+const validExpiry = computed(() => Number.isInteger(releaseDays.value) && releaseDays.value >= 1 && releaseDays.value <= 30)
+const unconfigured = computed(() => doc.value?.bindings.filter(b => !b.sourceVersion || !b.externalDeviceId).length ?? 0)
 const role=ref<'owner'|'editor'>('owner'),actor=ref('')
 const isOwner=computed(()=>role.value==='owner')
 interface AuditEntry {event:string;result:string;targetDigest:string;createdAt:number;actor:string;ipDigest:string}
@@ -138,6 +145,23 @@ function reuseDevice(id:string){
  doc.value!.bindings.push(b)
  current.value.bindingId=b.id
 }
+const mappingIssue = computed(() => {
+  const b = binding.value
+  if (!b) return ''
+  if (!b.sourceVersion) return '请选择已批准的数据源，或联系 Owner 配置凭证。'
+  if (!b.externalDeviceId) return '填写来源中的设备 ID，例如 A。草稿可以稍后补全。'
+  for (const [key, label] of Object.entries(paths)) {
+    const path = b[key as keyof typeof paths]
+    if (path && (!path.startsWith('/') || /~(?![01])/.test(path) || path.length > 200))
+      return label + '应以 / 开头，~ 与 / 在键名中分别写为 ~0 和 ~1。'
+  }
+  if (!Number.isFinite(b.threshold)) return '请输入数值阈值。'
+  if (!Number.isInteger(b.maxAgeSeconds) || b.maxAgeSeconds < 2 || b.maxAgeSeconds > 86400)
+    return '有效期应为 2 至 86400 秒之间的整数。'
+  if (b.rules?.some(rule => typeof rule.operand !== b.valueType || (b.valueType !== 'number' && rule.op !== 'eq')))
+    return '检查优先规则的比较值类型，文本和布尔字段仅支持等于。'
+  return ''
+})
 const bindingMode=computed(()=>sources.value.find(s=>s.id===binding.value?.sourceVersion)?.mode)
 const bindingProtocol=computed(()=>sources.value.find(s=>s.id===binding.value?.sourceVersion)?.protocol??'rest')
 
@@ -181,11 +205,12 @@ async function template(key:string){
  await load(true,d.sceneId)
  projects.value?.close()
 }
-function configureFirst(){
+async function configureFirst(){
  if(!doc.value)return
  const target=doc.value.nodes.find(n=>n.kind!=='group'&&!n.bindingId)??doc.value.nodes.find(n=>n.kind!=='group')
  if(!target)return
- selected.value=target.id
+ pickNode(target.id)
+ await nextTick()
  tab.value='数据绑定'
  sceneSettings.value=false
 }
@@ -372,6 +397,7 @@ async function login() {
   await load(true)
 }
 async function upload(e: Event) {
+  assetQuery.value = ''
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
@@ -427,6 +453,7 @@ function unbind() {
   if(!doc.value.nodes.some(n=>n.bindingId===id))doc.value.bindings=doc.value.bindings.filter(b=>b.id!==id)
 }
 const placing=ref(false), dragged=ref(''),sceneSettings=ref(false)
+watch([selected, tab, sceneSettings], () => inspector.value?.scrollTo(0, 0), { flush: "post" })
 const ordered=computed(()=>tree(doc.value?.nodes??[]).filter(n=>n.name.includes(query.value)))
 function pickNode(id:string,additive=false,range=false){
  if(range&&selected.value){
@@ -610,6 +637,10 @@ function online(){
 }
 
 async function publish() {
+  if (!validExpiry.value) {
+    publishDialog.value?.showModal()
+    return
+  }
   if (dirty.value) await save()
   if (dirty.value) throw Error('场景已变化，请再次保存')
   const r = await api<{ id: string; token: string }>('manage/publish', 'POST', {
@@ -632,9 +663,13 @@ async function revoke(id: string) {
   await load()
 }
 async function testBinding() {
+  result.value = undefined
   const before = JSON.stringify(binding.value)
   const reading = await api<Reading>('manage/test', 'POST', binding.value)
-  if (JSON.stringify(binding.value) === before) result.value = reading
+  if (JSON.stringify(binding.value) !== before) return
+  result.value = reading
+  await nextTick()
+  inspector.value?.querySelector('output')?.scrollIntoView({block: 'nearest'})
 }
 const history = ref<string[]>([]),
   future = ref<string[]>([])
@@ -759,9 +794,9 @@ onBeforeUnmount(() => {
       <button class="icon" title="收起或展开资源面板" @click="collapsed = !collapsed">
         <PanelLeft />
       </button>
-      <button v-if="!preview" title="场景管理" @click="projects?.showModal()"><ChevronDown/></button>
+      <button v-if="!preview" title="场景管理" aria-label="场景管理" class="project-switch" @click="projects?.showModal()">场景<ChevronDown/></button>
       <input class="title" aria-label="场景名" v-model="doc.name" :readonly="preview" maxlength="80" />
-      <small role="status"
+      <small role="status" class="save-state" :class="{trouble:['保存失败','版本冲突','离线草稿','本地备份不可用'].includes(autoState), pending:dirty}"
         ><Cloud />{{ autoState || (busy ? '处理中…' : dirty ? '尚未保存' : '已保存 · r' + doc.revision) }}</small
       >
       <span class="workspace-role" :title="actor">{{ isOwner ? 'OWNER' : 'EDITOR' }}</span>
@@ -798,7 +833,7 @@ onBeforeUnmount(() => {
       <small>版本迁移仅注册 Scene v1，无旧版来源；更高版本请升级平台。</small>
       <button @click="projects?.close()">关闭</button>
     </dialog>
-    <dialog ref="sourceDialog" class="app-dialog" aria-labelledby="source-title"><h2 id="source-title">数据源</h2>
+    <dialog ref="sourceDialog" @close="secret=''" class="app-dialog" aria-labelledby="source-title"><h2 id="source-title">数据源</h2>
       <label>名称<input maxlength="80" v-model.trim="sourceForm.label"/></label>
       <Choice label="协议" v-model="sourceForm.protocol" :options="[{value:'rest',label:'REST 轮询'},{value:'mqtt',label:'MQTT 只读订阅'},{value:'sse',label:'上游 SSE'},{value:'ws',label:'上游 WebSocket'}] as const"/>
       <label>已批准资源<input v-model.trim="sourceForm.endpoint" :placeholder="sourceForm.protocol==='mqtt'?'mqtt://127.0.0.1:1883/devices/{deviceId}/telemetry':'https://service.example/devices'"/></label>
@@ -817,10 +852,12 @@ onBeforeUnmount(() => {
     <dialog ref="publishDialog" class="app-dialog" aria-labelledby="publish-title">
       <h2 id="publish-title">发布配置</h2>
       <p>发布会固定当前场景、模型版本和公开展示字段。后续修改草稿不会影响已发布页面。</p>
-      <dl class="publish-check"><dt>场景对象</dt><dd>{{doc.nodes.length}} 个</dd><dt>已配置绑定</dt><dd>{{doc.bindings.length}} 个</dd><dt>访问范围</dt><dd>仅当前只读版本</dd></dl>
-      <label>分享有效期（天）<input type="number" min="1" max="30" v-model.number="releaseDays"/></label>
+      <dl class="publish-check"><dt>场景对象</dt><dd>{{doc.nodes.length}} 个</dd><dt>已配置绑定</dt><dd>{{doc.bindings.length}} 个</dd><dt>草稿版本</dt><dd>{{dirty ? "将先保存更改" : "r" + doc.revision}}</dd><dt>访问范围</dt><dd>仅当前只读版本</dd></dl>
+      <label>分享有效期（天）<input type="number" min="1" max="30" v-model.number="releaseDays" :aria-invalid="!validExpiry"/></label>
+      <p v-if="!validExpiry" role="alert">请填写 1 至 30 的整数。</p>
+      <p v-if="unconfigured" class="publish-test">{{unconfigured}} 个绑定缺少来源或设备 ID，请返回数据绑定检查。</p>
       <p v-if="doc.bindings.some(b=>b.sourceVersion===defaultSource)" class="publish-test">当前包含本机测试来源，发布页会持续标记“测试环境 · 测试数据”。</p>
-      <div class="dialog-actions"><button @click="publishDialog?.close()">取消</button><button class="primary" :disabled="busy||!doc.nodes.length" @click="publishDialog?.close();action(publish)"><Upload/>确认发布</button></div>
+      <div class="dialog-actions"><button @click="publishDialog?.close()">取消</button><button class="primary" :disabled="busy||!doc.nodes.length||!validExpiry" @click="publishDialog?.close();action(publish)"><Upload/>确认发布</button></div>
     </dialog>
     <dialog ref="auditDialog" class="app-dialog audit-dialog" aria-labelledby="audit-title">
       <h2 id="audit-title">审计日志</h2>
@@ -843,7 +880,7 @@ onBeforeUnmount(() => {
     <dialog ref="entryPicker" class="app-dialog" aria-labelledby="entry-title"><h2 id="entry-title">选择 glTF 入口</h2><Choice label="选择 glTF 入口" compact v-model="entry" :options="candidates.map(name=>({label:name,value:name}))"/>
       <button @click="pendingFile&&action(()=>uploadFile(pendingFile!,entry,pendingRoot))">确认导入</button><button @click="entryPicker?.close()">取消</button></dialog>
     <div v-if="recovery" class="notice">此浏览器保存了未提交草稿。<button @click="recover">恢复草稿</button><button @click="clearDraft(recovery!.sceneId);recovery=undefined">丢弃</button></div>
-    <div v-if="autoState==='版本冲突'" class="notice"><button @click="action(async()=>{compare=(await api<Workspace>('manage/workspace?scene='+doc!.sceneId)).draft})">比较服务器版本</button><button @click="action(()=>newScene(doc!.sceneId))">保留为新副本</button></div>
+    <div v-if="autoState==='版本冲突'" class="notice conflict" role="alert">服务器已有新版本，自动保存已暂停。<button @click="action(async()=>{compare=(await api<Workspace>('manage/workspace?scene='+doc!.sceneId)).draft})">比较服务器版本</button><button @click="action(()=>newScene(doc!.sceneId))">保留为新副本</button></div>
     <div v-if="compare" class="notice">服务器 {{compare.name}} · r{{compare.revision}} · {{compare.nodes.map(n=>n.name).join('、')}}<button @click="selectDocument(compare);compare=undefined">使用服务器版本</button><button @click="compare=undefined">关闭</button></div>
     <div class="toast" v-if="tip" role="status"><CircleCheck /><span>{{ tip }}</span><button aria-label="关闭反馈" title="关闭反馈" @click="tip = ''"><X /></button></div>
     <div class="narrow">窄屏建议使用查看模式，精细编辑请切换至桌面。</div>
@@ -877,10 +914,12 @@ onBeforeUnmount(() => {
               @change="upload"
           /></label>
         </h2>
+        <label v-if="assets.length>4 || assetQuery" class="search"><Search/><input type="search" aria-label="搜索资产" placeholder="名称或标签" v-model="assetQuery"/></label>
+        <p v-if="assets.length && !visibleAssets.length" class="empty">未找到模型，试试其他名称或标签。</p>
         <div class="library">
-          <article v-for="a of assets" :key="a.id">
+          <article v-for="a of visibleAssets" :key="a.id">
             <button class="tile" aria-label="加入场景" :title="'加入场景 · ' + a.name" @click="add(a)">
-              <Thumbnail :id="a.id" /><Plus />
+              <Thumbnail :id="a.id" /><small class="asset-version">v{{a.version??1}}</small><Plus />
             </button>
             <details>
               <summary :title="a.name">{{ a.name }}</summary>
@@ -913,7 +952,7 @@ onBeforeUnmount(() => {
 <div v-if="dragged" @dragover.prevent @drop.prevent="drop(null)" class="drop-target">移至场景根级</div>
 <div v-for="n in ordered" :key="n.id" class="tree-row" :style="{paddingLeft:parents(n).length*9+'px'}"
  draggable="true" @dragstart="dragged=n.id;$event.dataTransfer?.setData('text/plain',n.id)" @dragend="dragged=''" @dragover="n.kind==='group'&&$event.preventDefault()" @drop.prevent="n.kind==='group'&&drop(n.id)">
- <button class="node" :aria-pressed="selection.includes(n.id)" @click="pickNode(n.id,$event.ctrlKey||$event.metaKey,$event.shiftKey)"><component :is="n.kind==='group'?Folder:n.kind==='hotspot'?MapPin:Box"/>{{n.name}}</button>
+ <button class="node" :aria-pressed="selection.includes(n.id)" @click="pickNode(n.id,$event.ctrlKey||$event.metaKey,$event.shiftKey)"><component :is="n.kind==='group'?Folder:n.kind==='hotspot'?MapPin:Box"/>{{n.name}}<Database v-if="n.bindingId" class="linked" aria-label="已关联设备"/></button>
  <button :title="n.hidden?'显示':'隐藏'" @click="n.hidden=!n.hidden"><component :is="n.hidden?EyeOff:Eye"/></button>
  <button :title="n.locked?'解锁':'锁定'" @click="n.locked=!n.locked"><component :is="n.locked?Lock:Unlock"/></button>
 </div>
@@ -967,14 +1006,14 @@ onBeforeUnmount(() => {
             <component :is="icons[k]" /></button
         ></template>
       </Canvas>
-      <aside class="right" v-if="!preview">
-        <section v-if="guideVisible" class="onboarding" aria-labelledby="guide-title">
-          <div class="guide-heading"><div><small>PROJECT DELIVERY</small><h2 id="guide-title">完成第一个项目</h2></div><button class="icon" title="收起指引" aria-label="收起指引" @click="toggleGuide(false)"><X/></button></div>
+      <aside ref="inspector" class="right" v-if="!preview">
+        <section v-if="guideVisible" class="onboarding" :class="{compact:doc.nodes.length}" aria-labelledby="guide-title">
+          <div class="guide-heading"><div><h2 id="guide-title">{{doc.nodes.length ? '交付进度' : '完成第一个项目'}}</h2></div><button class="icon" title="收起指引" aria-label="收起指引" @click="toggleGuide(false)"><X/></button></div>
           <nav aria-label="项目交付步骤">
             <ol class="guide-steps">
-              <li :data-state="doc.nodes.length?'done':'current'"><span>01</span><div><strong>准备场景</strong><p>选择真实 GLB 模板，或导入自己的模型。</p></div></li>
-              <li :data-state="doc.bindings.length?'done':doc.nodes.length?'current':'pending'"><span>02</span><div><strong>绑定真实数据</strong><p>选择对象，确认设备 ID、字段路径与阈值。</p></div></li>
-              <li :data-state="doc.bindings.length?'current':'pending'"><span>03</span><div><strong>{{isOwner?'预览并发布':'预览并检查'}}</strong><p>{{isOwner?'检查大屏和异常状态，生成独立只读链接。':'检查大屏和异常状态，由 Owner 生成只读链接。'}}</p></div></li>
+              <li :data-state="doc.nodes.length?'done':'current'"><span><CircleCheck v-if="doc.nodes.length"/><Box v-else/></span><div><strong>准备场景</strong><p>选择真实 GLB 模板，或导入自己的模型。</p></div></li>
+              <li :data-state="doc.bindings.length?'done':doc.nodes.length?'current':'pending'"><span><Database/></span><div><strong>绑定真实数据</strong><p>选择对象，确认设备 ID、字段路径与阈值。</p></div></li>
+              <li :data-state="doc.bindings.length?'current':'pending'"><span><Play/></span><div><strong>{{isOwner?'预览并发布':'预览并检查'}}</strong><p>{{isOwner?'检查大屏和异常状态，生成独立只读链接。':'检查大屏和异常状态，由 Owner 生成只读链接。'}}</p></div></li>
             </ol>
           </nav>
           <div v-if="!doc.nodes.length" class="template-actions">
@@ -984,14 +1023,14 @@ onBeforeUnmount(() => {
             <button class="outline" :disabled="busy" aria-label="从泵站模板开始" @click="action(()=>template('pump'))"><Box/>使用泵站模板</button>
             <small>已有模型？使用左侧“导入模型”，再点击缩略图加入场景。</small>
           </div>
-          <button v-else-if="doc.nodes.some(n=>n.kind!=='group'&&!n.bindingId)" class="primary guide-action" @click="configureFirst"><Database/>配置首台设备</button>
+          <button v-else-if="doc.nodes.some(n=>n.kind!=='group'&&!n.bindingId)" class="outline guide-action" @click="configureFirst"><Database/>{{doc.bindings.length ? '配置下一台设备' : '配置首台设备'}}</button>
           <div v-else class="guide-complete"><button class="outline" @click="action(togglePreview)"><Play/>预览大屏</button><button v-if="isOwner" class="primary" @click="publishDialog?.showModal()"><Upload/>发布配置</button></div>
           <details class="guide-help"><summary>操作提示与快捷键</summary><p>W / E / R 切换工具，F 聚焦，Ctrl / ⌘ + S 保存。所有字段修改后会自动保存。</p></details>
         </section>
         <template v-if="sceneSettings"><h2>场景环境</h2><template v-if="doc.environment">
 <label>背景色<input type="color" v-model="doc.environment.background"/></label>
 <label>显示网格 <input type="checkbox" v-model="doc.environment.grid"/></label>
-<label>主光强度<input type="range" min="0" max="5" step="0.1" v-model.number="doc.environment.light"/></label>
+<label>主光强度 · {{doc.environment.light.toFixed(1)}}<input type="range" min="0" max="5" step="0.1" v-model.number="doc.environment.light"/></label>
 </template><button v-else @click="doc.environment={grid:true,background:'#e9edf3',light:2.1}">编辑环境</button></template>
         <template v-else-if="current">
           <h2>
@@ -1029,30 +1068,33 @@ onBeforeUnmount(() => {
               </div>
             </section>
             <h3 class="section"><Database />设备关联</h3>
-            <button class="outline" @click="tab = '数据绑定'">
+            <button class="outline bind-link" @click="tab = '数据绑定'"><Database/>
               {{ binding?.externalDeviceId || '绑定设备' }}
             </button>
           </template>
           <template v-else>
             <label v-if="current.kind==='hotspot'">继承模型设备 <input type="checkbox" v-model="current.inherit"/></label>
               <h3>{{ tab === '详情' ? '详情卡片' : bindingProtocol === 'rest' ? 'REST 数据绑定' : '实时数据绑定' }}</h3>
-            <button v-if="isOwner" @click="sourceDialog?.showModal()">管理数据源</button>
+            <button v-if="isOwner" class="outline" @click="sourceDialog?.showModal()"><Settings2/>管理数据源</button>
             <Choice v-if="presets.length" label="复用设备档案" :model-value="-1" @update:model-value="reuse" :options="[{value:-1,label:'选择档案'},...presets.map((p,i)=>({label:p.name,value:i}))]"/>
             <template v-if="devices.length"><Choice label="从设备目录绑定" :model-value="binding?.deviceInstanceId??''" @update:model-value="reuseDevice" :options="[{value:'',label:'选择设备实例'},...devices.map(d=>({value:d.id,label:d.displayAlias}))]"/></template>
             <p v-if="!source&&!binding">请先登记已批准来源。</p>
-            <button v-else-if="!binding" @click="bind">绑定设备</button>
+            <button v-else-if="!binding" class="primary" @click="bind"><Database/>绑定设备</button>
+            <p v-if="!binding" class="mapping-hint">选择设备后，用「测试映射」核对真实返回的字段、单位和状态。</p>
             <template v-else-if="binding">
               <template v-if="tab === '数据绑定'"
                 ><label
                   >外部设备 ID<input v-model.trim="binding.externalDeviceId" placeholder="例如 A"
                 /></label>
                 <Choice label="数据源" v-model="binding.sourceVersion" :options="[{value:null,label:'待配置凭证'},...sources.map(s=>({value:s.id,label:s.label}))]"/>
-              <p>使用 JSON Pointer，集合留空表示根数组。其余路径相对于单条记录。</p>
+              <p v-if="binding.sourceVersion===defaultSource" class="mapping-hint">本机测试来源 · 可用设备 A / B。温度字段为 /metrics/temperature。</p>
+              <h3 class="section">字段映射</h3>
+              <p>集合留空读取根数组。用 / 分隔层级，设备和读数路径相对于单条记录。</p>
                 <label v-for="(label, k) of paths" :key="k" v-show="k!=='itemsPath'||bindingMode!=='device'"
                   >{{ label }}<input v-model.trim="binding[k]" placeholder="/…"
                 /></label>
               </template>
-              <h3 v-if="tab === '数据绑定'">只读详情</h3>
+              <h3 class="section" v-if="tab === '数据绑定'">只读详情</h3>
               <label>卡片标题<input v-model="binding.title" /></label>
               <div class="row">
                 <label>字段标签<input v-model="binding.label" /></label
@@ -1065,6 +1107,10 @@ onBeforeUnmount(() => {
                   >越限 ≥<input type="number" step="any" v-model.number="binding.threshold"
                 /></label>
               </div>
+              <p v-if="binding.rules?.length" class="mapping-hint">已启用 {{binding.rules.length}} 条优先规则，按顺序取首个命中结果，默认阈值暂停使用。</p>
+              <p v-else-if="binding.valueType==='number' && Number.isFinite(binding.threshold)" class="threshold-note">
+                {{binding.label || '读数'}} ≥ {{binding.threshold}} {{binding.unit}} 时显示越限
+              </p>
               <details><summary>详情布局与状态规则</summary>
                 <label>说明<input v-model.trim="binding.note" maxlength="80" @change="!binding.note&&delete binding.note"/></label>
                 <label>数值小数位<input type="number" min="0" max="8" :value="binding.precision" @change="binding.precision=($event.target as HTMLInputElement).valueAsNumber||0"/></label>
@@ -1080,23 +1126,33 @@ onBeforeUnmount(() => {
                  <Choice label="类型" v-model="field.valueType" :options="[{value:'number',label:'数值'},{value:'boolean',label:'布尔'},{value:'string',label:'文本'}] as const"/>
                  <button @click="binding.fields?.splice(i,1)">移除字段</button>
                 </fieldset>
-                <button v-if="(binding.rules?.length??0)<8" @click="(binding.rules??=[]).push({op:'gte',operand:0,status:'warning'})">添加优先规则</button>
+                <button v-if="(binding.rules?.length??0)<8" @click="(binding.rules??=[]).push(binding.valueType==='number'?{op:'gte',operand:0,status:'warning'}:{op:'eq',operand:binding.valueType==='boolean'?true:'',status:'warning'})">添加优先规则</button>
                 <fieldset v-for="(rule,i) in binding.rules" :key="i">
                  <Choice label="比较" v-model="rule.op" :options="[{value:'eq',label:'等于'},{value:'gt',label:'大于'},{value:'gte',label:'大于等于'},{value:'lt',label:'小于'},{value:'lte',label:'小于等于'}] as const"/>
-                 <label>比较值<input :type="binding.valueType==='number'?'number':'text'" :value="rule.operand" @change="rule.operand=binding.valueType==='number'?Number(($event.target as HTMLInputElement).value):binding.valueType==='boolean'?($event.target as HTMLInputElement).value==='true':($event.target as HTMLInputElement).value"/></label>
+                 <fieldset v-if="binding.valueType==='boolean'" class="boolean-rule">
+                   <legend>比较值</legend>
+                   <label><input type="radio" v-model="rule.operand" :name="'operand-'+i" :value="true"/>真</label>
+                   <label><input type="radio" v-model="rule.operand" :name="'operand-'+i" :value="false"/>假</label>
+                 </fieldset>
+                 <label v-else-if="binding.valueType==='number'">比较值<input type="number" step="any" v-model.number="rule.operand"/></label>
+                 <label v-else>比较值<input type="text" v-model="rule.operand"/></label>
                  <Choice label="状态" v-model="rule.status" :options="[{value:'warning',label:'告警'},{value:'critical',label:'越限'}] as const"/>
                  <button @click="binding.rules?.splice(i,1)">移除规则</button>
                 </fieldset>
               </details>
               <label
-                >有效期（秒）<input type="number" min="2" v-model.number="binding.maxAgeSeconds"
+                >有效期（秒）<input type="number" min="2" max="86400" v-model.number="binding.maxAgeSeconds"
               /></label>
-              <div class="row">
-                <button class="primary" :disabled="busy" @click="action(testBinding)">测试映射</button
+              <p class="mapping-hint" role="status" v-if="mappingIssue">{{mappingIssue}}</p>
+              <div class="row mapping-actions">
+                <button class="primary" :disabled="busy || !!mappingIssue" @click="action(testBinding)">测试映射</button
                 ><button @click="unbind">解除绑定</button><button @click="action(presetSave)">保存为档案</button>
               </div>
-              <output v-if="result"
-                >{{ labels[result.quality] }} · {{ result.value ?? '—' }} {{ binding.unit }}
+              <output v-if="result" class="mapping-result" :data-quality="result.quality">
+                <small>单次测试 · {{ result.receivedAt ? new Date(result.receivedAt).toLocaleTimeString('zh-CN',{hour12:false}) : '—' }}</small>
+                <strong>{{ result.value ?? '—' }} {{result.value==null?'':binding.unit}}</strong>
+                {{ result.quality==='live' ? '测试时为实时数据' : labels[result.quality] }}
+                {{result.status==='critical'?' · 越限':result.status==='warning'?' · 告警':result.status==='normal'?' · 正常':''}}
                 {{ result.reason }} <span v-if="result.diagnostics?.httpStatus">HTTP {{result.diagnostics.httpStatus}} · {{result.diagnostics.durationMs}} ms</span></output
               >
               <pre v-if="result?.diagnostics?.sample">{{result.diagnostics.sample}}</pre>
