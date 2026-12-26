@@ -1,0 +1,5 @@
+BEGIN IMMEDIATE;
+ALTER TABLE audit_logs ADD COLUMN actor TEXT NOT NULL DEFAULT 'owner';
+ALTER TABLE audit_logs ADD COLUMN ip_digest TEXT NOT NULL DEFAULT '';
+PRAGMA user_version=8;
+COMMIT;

@@ -1,0 +1,635 @@
+{
+  "additionalProperties": false,
+  "$id": "urn:scene:v1",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "revision",
+    "sceneId",
+    "name",
+    "unit",
+    "defaultCamera",
+    "nodes",
+    "bindings"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1,
+      "type": "number"
+    },
+    "revision": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sceneId": {
+      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+      "type": "string"
+    },
+    "name": {
+      "minLength": 1,
+      "maxLength": 80,
+      "pattern": "^[^<>\\x00-\\x1f]*\\S[^<>\\x00-\\x1f]*$",
+      "type": "string"
+    },
+    "unit": {
+      "const": "m",
+      "type": "string"
+    },
+    "defaultCamera": {
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "eye",
+        "target"
+      ],
+      "properties": {
+        "eye": {
+          "type": "array",
+          "items": [
+            {
+              "minimum": -10000,
+              "maximum": 10000,
+              "type": "number"
+            },
+            {
+              "minimum": -10000,
+              "maximum": 10000,
+              "type": "number"
+            },
+            {
+              "minimum": -10000,
+              "maximum": 10000,
+              "type": "number"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "target": {
+          "type": "array",
+          "items": [
+            {
+              "minimum": -10000,
+              "maximum": 10000,
+              "type": "number"
+            },
+            {
+              "minimum": -10000,
+              "maximum": 10000,
+              "type": "number"
+            },
+            {
+              "minimum": -10000,
+              "maximum": 10000,
+              "type": "number"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
+    },
+    "cameraBookmarks": {
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "eye",
+          "target"
+        ],
+        "properties": {
+          "id": {
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "^[^<>\\x00-\\x1f]*\\S[^<>\\x00-\\x1f]*$",
+            "type": "string"
+          },
+          "eye": {
+            "type": "array",
+            "items": [
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              },
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              },
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              }
+            ],
+            "additionalItems": false,
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "target": {
+            "type": "array",
+            "items": [
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              },
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              },
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              }
+            ],
+            "additionalItems": false,
+            "minItems": 3,
+            "maxItems": 3
+          }
+        }
+      }
+    },
+    "environment": {
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "grid",
+        "background",
+        "light"
+      ],
+      "properties": {
+        "grid": {
+          "type": "boolean"
+        },
+        "background": {
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "type": "string"
+        },
+        "light": {
+          "minimum": 0,
+          "maximum": 5,
+          "type": "number"
+        }
+      }
+    },
+    "nodes": {
+      "maxItems": 300,
+      "type": "array",
+      "items": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "assetVersionId",
+          "position",
+          "rotationRadiansXYZ",
+          "scale",
+          "bindingId"
+        ],
+        "properties": {
+          "id": {
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "^[^<>\\x00-\\x1f]*\\S[^<>\\x00-\\x1f]*$",
+            "type": "string"
+          },
+          "assetVersionId": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "const": "model",
+                "type": "string"
+              },
+              {
+                "const": "group",
+                "type": "string"
+              },
+              {
+                "const": "hotspot",
+                "type": "string"
+              }
+            ]
+          },
+          "parentId": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "const": "dot",
+                "type": "string"
+              },
+              {
+                "const": "diamond",
+                "type": "string"
+              }
+            ]
+          },
+          "inherit": {
+            "type": "boolean"
+          },
+          "position": {
+            "type": "array",
+            "items": [
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              },
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              },
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              }
+            ],
+            "additionalItems": false,
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "rotationRadiansXYZ": {
+            "type": "array",
+            "items": [
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              },
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              },
+              {
+                "minimum": -10000,
+                "maximum": 10000,
+                "type": "number"
+              }
+            ],
+            "additionalItems": false,
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "scale": {
+            "type": "array",
+            "items": [
+              {
+                "minimum": 0.001,
+                "maximum": 10000,
+                "type": "number"
+              },
+              {
+                "minimum": 0.001,
+                "maximum": 10000,
+                "type": "number"
+              },
+              {
+                "minimum": 0.001,
+                "maximum": 10000,
+                "type": "number"
+              }
+            ],
+            "additionalItems": false,
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "bindingId": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "bindings": {
+      "maxItems": 300,
+      "type": "array",
+      "items": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "deviceInstanceId",
+          "externalDeviceId",
+          "sourceVersion",
+          "itemsPath",
+          "deviceIdPath",
+          "sourceTimestampPath",
+          "fieldPath",
+          "title",
+          "label",
+          "unit",
+          "valueType",
+          "threshold",
+          "maxAgeSeconds"
+        ],
+        "properties": {
+          "id": {
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+            "type": "string"
+          },
+          "deviceInstanceId": {
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+            "type": "string"
+          },
+          "externalDeviceId": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "maxLength": 80,
+                "pattern": "^[^<>\\x00-\\x1f]*\\S[^<>\\x00-\\x1f]*$",
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ]
+          },
+          "sourceVersion": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "itemsPath": {
+            "maxLength": 200,
+            "pattern": "^(?:/(?:[^~/\\x00-\\x1f]|~[01])*)*$",
+            "type": "string"
+          },
+          "deviceIdPath": {
+            "maxLength": 200,
+            "pattern": "^(?:/(?:[^~/\\x00-\\x1f]|~[01])*)*$",
+            "type": "string"
+          },
+          "sourceTimestampPath": {
+            "maxLength": 200,
+            "pattern": "^(?:/(?:[^~/\\x00-\\x1f]|~[01])*)*$",
+            "type": "string"
+          },
+          "fieldPath": {
+            "maxLength": 200,
+            "pattern": "^(?:/(?:[^~/\\x00-\\x1f]|~[01])*)*$",
+            "type": "string"
+          },
+          "title": {
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "^[^<>\\x00-\\x1f]*\\S[^<>\\x00-\\x1f]*$",
+            "type": "string"
+          },
+          "label": {
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "^[^<>\\x00-\\x1f]*\\S[^<>\\x00-\\x1f]*$",
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 18,
+            "pattern": "^[^<>]*$",
+            "type": "string"
+          },
+          "valueType": {
+            "anyOf": [
+              {
+                "const": "number",
+                "type": "string"
+              },
+              {
+                "const": "boolean",
+                "type": "string"
+              },
+              {
+                "const": "string",
+                "type": "string"
+              }
+            ]
+          },
+          "precision": {
+            "minimum": 0,
+            "maximum": 8,
+            "type": "integer"
+          },
+          "note": {
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "^[^<>\\x00-\\x1f]*\\S[^<>\\x00-\\x1f]*$",
+            "type": "string"
+          },
+          "links": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "additionalProperties": false,
+              "type": "object",
+              "required": [
+                "label",
+                "url"
+              ],
+              "properties": {
+                "label": {
+                  "minLength": 1,
+                  "maxLength": 80,
+                  "pattern": "^[^<>\\x00-\\x1f]*\\S[^<>\\x00-\\x1f]*$",
+                  "type": "string"
+                },
+                "url": {
+                  "minLength": 8,
+                  "maxLength": 300,
+                  "pattern": "^https?://[^<>\\x00-\\x1f]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "fields": {
+            "maxItems": 12,
+            "type": "array",
+            "items": {
+              "additionalProperties": false,
+              "type": "object",
+              "required": [
+                "label",
+                "fieldPath",
+                "unit",
+                "valueType"
+              ],
+              "properties": {
+                "label": {
+                  "minLength": 1,
+                  "maxLength": 80,
+                  "pattern": "^[^<>\\x00-\\x1f]*\\S[^<>\\x00-\\x1f]*$",
+                  "type": "string"
+                },
+                "fieldPath": {
+                  "maxLength": 200,
+                  "pattern": "^(?:/(?:[^~/\\x00-\\x1f]|~[01])*)*$",
+                  "type": "string"
+                },
+                "unit": {
+                  "maxLength": 18,
+                  "pattern": "^[^<>]*$",
+                  "type": "string"
+                },
+                "valueType": {
+                  "anyOf": [
+                    {
+                      "const": "number",
+                      "type": "string"
+                    },
+                    {
+                      "const": "boolean",
+                      "type": "string"
+                    },
+                    {
+                      "const": "string",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "precision": {
+                  "minimum": 0,
+                  "maximum": 8,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "rules": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "additionalProperties": false,
+              "type": "object",
+              "required": [
+                "op",
+                "operand",
+                "status"
+              ],
+              "properties": {
+                "op": {
+                  "anyOf": [
+                    {
+                      "const": "eq",
+                      "type": "string"
+                    },
+                    {
+                      "const": "gt",
+                      "type": "string"
+                    },
+                    {
+                      "const": "gte",
+                      "type": "string"
+                    },
+                    {
+                      "const": "lt",
+                      "type": "string"
+                    },
+                    {
+                      "const": "lte",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "operand": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "minLength": 1,
+                      "maxLength": 80,
+                      "pattern": "^[^<>\\x00-\\x1f]*\\S[^<>\\x00-\\x1f]*$",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "const": "warning",
+                      "type": "string"
+                    },
+                    {
+                      "const": "critical",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "threshold": {
+            "type": "number"
+          },
+          "maxAgeSeconds": {
+            "minimum": 2,
+            "maximum": 86400,
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

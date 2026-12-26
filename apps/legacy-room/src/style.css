@@ -2544,3 +2544,12 @@ h1 {
     min-block-size: 44px;
   }
 }
+
+/* 列表只占用中央空位，保留告警及详情的点击区域。 */
+@media (min-width: 1101px) {
+  .canvas-console .scene-panel.list-active { z-index: 0; }
+  .canvas-console .asset-grid-wrap { inset: 270px 370px 58px 326px; inline-size: auto; transform: none; }
+  .canvas-console .asset-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .canvas-console .webgl-notice { inset-block-start: 222px; padding: 6px; max-width: calc(100% - 736px); }
+  .webgl-notice span { display: none; }
+}

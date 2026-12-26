@@ -1,0 +1,11 @@
+*
+!apps/
+apps/*
+!apps/studio/
+!apps/legacy-room/
+!apps/server/
+**/dist/
+!packages/
+packages/test-fixtures/
+!package*.json
+!tsconfig.json

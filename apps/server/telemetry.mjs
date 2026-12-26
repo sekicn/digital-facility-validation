@@ -1,0 +1,479 @@
+import {destination} from './sources.mjs'
+import {createStreamAdapter} from './streaming.mjs'
+import { unavailable } from '../../packages/data-contract/index.ts'
+
+// Phase 1 only supports an explicitly registered numeric test endpoint.
+// No DNS, URL joins, request headers or redirect handling from the browser.
+export function approved(url) {
+  if (!url) return null
+  if (
+    !/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}\/devices$/.test(url) ||
+    +url.split(':')[2].split('/')[0] > 65535
+  ) {
+    console.warn('policy: denied endpoint')
+    throw Error('测试来源未批准')
+  }
+  return url
+}
+export function pointer(root, path) {
+  if (!path) return root
+  for (const part of path.slice(1).split('/')) {
+    const key = part.replaceAll('~1', '/').replaceAll('~0', '~')
+    if (!root || typeof root !== 'object' || !Object.hasOwn(root, key)) return
+    root = root[key]
+  }
+  return root
+}
+
+export function mapRecord(sample,b,source,now=Date.now()){
+ const reading=mapField(sample,b,source,now)
+ if(b?.fields?.length)reading.fields=b.fields.map(field=>mapField(sample,{...b,...field,rules:[],threshold:Infinity},source,now))
+ return reading
+}
+function mapField(sample, b, source, now) {
+  if (!b) return unavailable('unmapped')
+  if (!source || source !== b.sourceVersion) return unavailable('unauthorized', '来源未批准')
+  if (!sample) return unavailable('loading')
+  const { quality, reason, receivedAt, sequence } = sample
+  const base = { receivedAt, sourceSequence: sequence }
+  const bad = (q, r) => ({ ...unavailable(q, r), ...base })
+  if (quality !== 'live') return bad(quality, reason)
+  const rows = sample.single?[sample.json]:pointer(sample.json,b.itemsPath)
+  if (!Array.isArray(rows)) return bad('no_data', '集合不存在')
+  const matches = rows.filter((row) => {
+    if(sample.single&&!b.deviceIdPath)return true
+    const id = pointer(row, b.deviceIdPath)
+    return ['number', 'string'].includes(typeof id) && String(id) === b.externalDeviceId
+  })
+  if (matches.length !== 1) return bad('no_data', matches.length ? '设备键重复' : '设备不存在')
+  const value = pointer(matches[0], b.fieldPath)
+  if (value == null) return bad('no_data', '缺少字段')
+  if (
+    typeof value !== b.valueType ||
+    (typeof value === 'string' && value.length > 200) ||
+    (typeof value === 'number' && !Number.isFinite(value))
+  )
+    return bad('error', '字段类型不符')
+  const observedAt = b.sourceTimestampPath ? pointer(matches[0], b.sourceTimestampPath) : null
+  if (
+    b.sourceTimestampPath &&
+    (typeof observedAt !== 'string' ||
+      observedAt.length > 40 ||
+      !Number.isFinite(Date.parse(observedAt)))
+  )
+    return bad('error', '时间应为 ISO 8601')
+  const age = now - Date.parse(observedAt ?? receivedAt)
+  if (age > b.maxAgeSeconds * 1000 || age < -5000)
+    return { ...bad('stale', '数据时间无效或过期'), observedAt }
+  return {
+    ...base,
+    quality: 'live',
+    reason: '',
+    observedAt,
+    value,
+    status: statusFor(value,b),
+  }
+}
+function statusFor(value,b){
+ if(!b.rules?.length)return typeof value==='number'&&value>=b.threshold?'critical':'normal'
+ for(const {op,operand,status} of b.rules){
+  if(op==='eq'&&value===operand)return status
+  if(typeof value!=='number'||typeof operand!=='number')continue
+  if((op==='gt'&&value>operand)||(op==='gte'&&value>=operand)||(op==='lt'&&value<operand)||(op==='lte'&&value<=operand))return status
+ }
+ return 'normal'
+}
+function checkDepth(value, depth = 0) {
+  if (depth > 24) throw Error()
+  if (value && typeof value === 'object')
+    for (const child of Object.values(value)) checkDepth(child, depth + 1)
+}
+export async function fetchCollection(url,key,config,deviceId){
+ const started=Date.now()
+ if(!config)config={endpoint:approved(url),mode:'collection',addresses:['127.0.0.1']}
+ let target
+ let dnsTimer
+ try{
+  target=await Promise.race([destination(config,deviceId),new Promise((_,reject)=>{dnsTimer=setTimeout(reject,2500)})])
+ }catch(error){
+  console.warn('policy: denied REST address')
+  config.onPolicyDeny?.(error.policyKind??'dns')
+  return {quality:'error',reason:'目标未批准或无法解析',durationMs:Date.now()-started}
+ }finally{clearTimeout(dnsTimer)}
+  return new Promise((resolve) => {
+    const finish = (quality, reason, extra = {}) => {
+      clearTimeout(timer)
+      resolve({quality,reason,durationMs:Date.now()-started,...extra})
+    }
+    const req=target.get(
+      target.url,
+      {agent:false,lookup:target.lookup,headers:key?{Authorization:'Bearer '+key}:{}},
+
+      async (res) => {
+        const code = res.statusCode
+        if (res.socket.remoteAddress !== target.ip || (code >= 300 && code < 400)) {
+          console.warn('policy: denied redirect or address')
+          config.onPolicyDeny?.(code>=300&&code<400?'redirect':'address')
+          res.destroy()
+          return finish('error', '目标未批准',{httpStatus:code})
+        }
+        if (code !== 200) {
+          const retry = res.headers['retry-after']
+          const wait = Number.isFinite(Number(retry))
+            ? Number(retry) * 1000
+            : Date.parse(retry) - Date.now()
+          res.destroy()
+          return finish(
+            [401, 403].includes(code) ? 'unauthorized' : code === 429 || code >= 500 ? 'stale' : 'error',
+            'HTTP ' + code,
+            {wait,httpStatus:code},
+          )
+        }
+        if (!/^application\/json(?:;|$)/i.test(res.headers['content-type'] ?? '')) {
+          res.destroy()
+          return finish('error', '非 JSON 响应',{httpStatus:code})
+        }
+        try {
+          const chunks = []
+          let size = 0
+          for await (const chunk of res) {
+            size += chunk.length
+            if(size>1048576){res.destroy();return finish('error','响应超过 1 MiB',{httpStatus:code})}
+            chunks.push(chunk)
+          }
+          const raw = Buffer.concat(chunks).toString('utf8')
+          const json = JSON.parse(raw)
+          checkDepth(json)
+          if (key && JSON.stringify(json).includes(key)) return finish('error', '响应含受保护信息',{httpStatus:code})
+          finish('live', '', {json,single:config.mode==='device',httpStatus:code,redactions:key?[key]:[]})
+        } catch {
+          finish('error', 'JSON 无效',{httpStatus:code})
+        }
+      },
+    )
+    const timer = setTimeout(() => {
+      finish('stale', '请求超时')
+      req.destroy()
+    }, Math.max(1,5000-(Date.now()-started)))
+    req.on('error', () => finish('offline', '无法连接'))
+  })
+}
+
+// Shared by all releases and editor connection tests for the single approved source.
+export function createHub({url,key,period=10000,source,fetchSample,resolveReading,onOpen,onClose}) {
+  if (!Number.isInteger(period) || period < 2000 || period > 60000) throw Error('周期应为 2000–60000 ms')
+  const clients = new Set()
+  let subscribers=0
+  let sequence = 0,
+    sample,
+    pending,
+    timer,
+    due = 0,
+    failures = 0,
+    lastSuccess = null
+  function schedule() {
+    clearTimeout(timer)
+    if ((clients.size||subscribers)&&url) timer = setTimeout(poll, Math.max(0, due - Date.now()))
+  }
+  async function poll() {
+    if (!url) return
+    if (pending) return pending
+    if (Date.now() < due) {
+      schedule()
+      return sample
+    }
+    pending = (fetchSample?fetchSample():fetchCollection(url,key)).then((data) => {
+      const now = Date.now()
+      failures = data.quality === 'live' ? 0 : failures + 1
+      if (!failures) lastSuccess = new Date(now).toISOString()
+      const backoff = failures
+        ? Math.min(60000, period * 2 ** Math.min(failures, 5)) + Math.random() * 500
+        : period
+      const delay = Math.max(
+        backoff,
+        data.quality === 'unauthorized' ? 30000 : 0,
+        Math.min(data.wait || 0, 86400000),
+      )
+      due = now + delay
+      sample = { ...data, receivedAt: lastSuccess, sequence: ++sequence }
+      pending = null
+      schedule()
+      return sample
+    })
+    return pending
+  }
+  function open(res, release, scene, until) {
+    const bindings = new Map(scene.bindings.map((b) => [b.id, b]))
+    const parents=new Map(scene.nodes.map(n=>[n.id,n]))
+    const previous = {},
+      observed = new Map()
+    let id = 0,
+      last = Date.now()
+    const client = { release, close }
+    const disconnect=onOpen?.(scene)
+    function close() {
+      if (!clients.delete(client)) return
+      clearInterval(tick)
+      res.end()
+      disconnect?.()
+      if (!clients.size) clearTimeout(timer)
+    }
+    function push() {
+      if (until <= Date.now() || res.writableLength > 131072) return close()
+      const changes = {}
+      for (const n of scene.nodes) {
+        const b=bindings.get(n.bindingId??(n.inherit?parents.get(n.parentId)?.bindingId:null))
+        let reading=resolveReading?resolveReading(b):mapRecord(sample,b,source)
+        if (reading.observedAt) {
+          const stamp = Date.parse(reading.observedAt)
+          if (stamp < observed.get(n.id)) reading = unavailable('stale', '时间戳乱序')
+          else if (reading.quality === 'live') observed.set(n.id, stamp)
+        }
+        const encoded = JSON.stringify(reading)
+        if (previous[n.id] !== encoded) changes[n.id] = reading
+        previous[n.id] = encoded
+      }
+      if (!id || Object.keys(changes).length) {
+        const type = id ? 'delta' : 'snapshot'
+        res.write('id: ' + ++id + '\nevent: ' + type + '\ndata: ' + JSON.stringify(changes) + '\n\n')
+        last = Date.now()
+      } else if (Date.now() - last >= 15000) {
+        res.write(': heartbeat\n\n')
+        last = Date.now()
+      }
+    }
+    const tick = setInterval(push, 250)
+    clients.add(client)
+    res.on('close', close)
+    push()
+    if (scene.bindings.length) poll()
+  }
+  return {
+    poll,
+    reading:()=>sample,
+    attach(){
+     subscribers++
+     void poll()
+     return ()=>{
+      subscribers--
+      if(!subscribers&&!clients.size)clearTimeout(timer)
+     }
+    },
+    open,
+    close(id) {
+      for (const c of clients) if (!id || id === c.release) c.close()
+    },
+  }
+}
+
+function diagnosticSample(sample,b){
+ if(sample?.quality!=='live'||!sample?.json)return {text:'',truncated:false}
+ const rows=sample.single?[sample.json]:pointer(sample.json,b.itemsPath)
+ if(!Array.isArray(rows))return {text:'',truncated:false}
+ const matches=rows.filter(row=>{
+  if(sample.single&&!b.deviceIdPath)return true
+  return String(pointer(row,b.deviceIdPath))===b.externalDeviceId
+ })
+ if(matches.length!==1)return {text:'',truncated:false}
+ const mapped={}
+ for(const path of new Set([b.deviceIdPath,b.sourceTimestampPath,b.fieldPath,...(b.fields??[]).map(field=>field.fieldPath)])){
+  if(!path)continue
+  const value=pointer(matches[0],path)
+  if(['string','number','boolean'].includes(typeof value)&&(typeof value!=='number'||Number.isFinite(value)))mapped[path]=value
+ }
+ let text=JSON.stringify(mapped)
+ for(const secret of sample.redactions??[])if(secret)text=text.replaceAll(secret,'[redacted]')
+ const bytes=Buffer.from(text)
+ if(bytes.length<=4096)return {text,truncated:false}
+ const decoder=new TextDecoder('utf-8',{fatal:true})
+ for(let size=4096;size>4092;size--){
+  try{return {text:decoder.decode(bytes.subarray(0,size)),truncated:true}}catch{}
+ }
+ return {text:'',truncated:true}
+}
+
+export function createScheduler({store,testUrl,testKey,testPeriod,policy,box,audit=()=>{}}){
+ const tasks=new Map()
+ const waiters=[]
+ const busySources=new Set()
+ let active=0, closed=false
+ function processQueue(){
+  if(closed){
+   while(waiters.length)waiters.shift().done({quality:'offline',reason:'服务关闭'})
+   return
+  }
+  for(let i=0;i<waiters.length&&active<4;){
+   const waiter=waiters[i]
+   if(busySources.has(waiter.source)){i++;continue}
+   waiters.splice(i,1)
+   busySources.add(waiter.source)
+   active++
+   Promise.resolve().then(waiter.fn).catch(()=>({quality:'error',reason:'请求失败'})).then(value=>{
+    active--
+    busySources.delete(waiter.source)
+    waiter.done(value)
+    processQueue()
+   })
+  }
+ }
+ const bounded=(fn,source)=>waiters.length>=150?Promise.resolve({quality:'offline',reason:'调度队列满'}):new Promise(done=>{waiters.push({fn,done,source});processQueue()})
+ function config(id){
+  const row=store.sourceConfig(id)
+  if(!row)return
+  const test=row.id===store.source
+  const protocol=row.protocol??'rest'
+  const rule=test?{addresses:['127.0.0.1'],protocol:'rest'}:policy(row.endpoint,row.mode,protocol)
+  if(!rule){
+   if(!test)audit('ssrf.target','denied','source:'+id)
+   return
+  }
+  return {...row,...rule,protocol,test,period:test?testPeriod:row.period,
+   onPolicyDeny(kind){audit('ssrf.'+kind,'denied','source:'+id)}}
+ }
+ function canRead(b){
+  if(!b?.sourceVersion)return false
+  const c=config(b.sourceVersion)
+  if(!c||c.requires_secret&&!c.secret)return false
+  try{if(c.secret)box.open(c.id,c.secret)}catch{return false}
+  return true
+ }
+ function task(b){
+  const c=config(b.sourceVersion)
+  if(!c)return
+  const streaming=c.protocol!=='rest'
+  const id=c.id+(!streaming&&c.mode==='device'?':'+b.externalDeviceId:'')
+  let record=tasks.get(id)
+  if(record)return record
+  if(tasks.size>=512){
+   const before=Date.now()-60000
+   for(const [key,t] of tasks)if(!t.users&&t.used<before){
+    t.adapter?.close()
+    tasks.delete(key)
+   }
+   if(tasks.size>=512)return
+  }
+  if(streaming){
+   let key
+   try{key=c.secret?box.open(c.id,c.secret):undefined}
+   catch{return}
+   const adapter=createStreamAdapter(c,key)
+   record={key:id,sourceId:c.id,adapter,users:0,used:Date.now(),attach(){record.adapter.start();return()=>{}}}
+  }else{
+   const hub=createHub({url:c.endpoint,period:c.period,source:c.id,fetchSample:()=>bounded(()=>{
+    if(closed)return {quality:'offline',reason:'服务关闭'}
+    const live=config(c.id)
+    if(!live||live.requires_secret&&!live.secret)return {quality:'unauthorized',reason:'待配置凭证'}
+    let key
+    try{key=live.test?testKey:live.secret?box.open(live.id,live.secret):undefined}
+    catch{return {quality:'unauthorized',reason:'凭证不可用'}}
+    return fetchCollection(live.endpoint,key,live,b.externalDeviceId)
+   },c.id)})
+   record={key:id,sourceId:c.id,hub,users:0,used:Date.now(),attach:()=>hub.attach()}
+  }
+  tasks.set(id,record)
+  return record
+ }
+ function resolveReading(binding){
+  if(!binding)return unavailable('unmapped')
+  if(!binding.sourceVersion)return unavailable('unmapped','待配置凭证')
+  if(!canRead(binding))return unavailable('unauthorized','来源未批准或待配置凭证')
+  const record=task(binding)
+  const sample=record?.adapter?record.adapter.current(binding.externalDeviceId):record?.hub.reading()
+  return mapRecord(sample,binding,binding.sourceVersion)
+ }
+ const streams=createHub({
+  resolveReading,
+  onOpen(scene){
+   const retained=new Map()
+   for(const b of scene.bindings){
+    if(!canRead(b))continue
+    const record=task(b)
+    if(!record||retained.has(record))continue
+    record.users++
+    retained.set(record,record.attach())
+   }
+   return ()=>{
+    for(const [record,detach] of retained){
+     detach()
+     record.users--
+     record.used=Date.now()
+     if(record.adapter&&!record.users){
+      record.adapter.close()
+      tasks.delete(record.key)
+     }
+    }
+   }
+  },
+ })
+ return {
+  open:streams.open,canRead,
+  close(id){
+   streams.close(id)
+   if(!id){
+    closed=true
+    for(const record of tasks.values())record.adapter?.close()
+    tasks.clear()
+    processQueue()
+   }
+  },
+  async snapshot(scene){
+   const pending=new Map(),retained=new Set()
+   for(const b of scene.bindings){
+    if(!canRead(b))continue
+    const record=task(b)
+    if(!record)continue
+    retained.add(record)
+    const key=record.key+':'+b.externalDeviceId
+    if(pending.has(key))continue
+    if(record.adapter){
+     record.adapter.start()
+     pending.set(key,record.adapter.waitFor(b.externalDeviceId))
+    }else pending.set(key,record.hub.poll())
+   }
+   await Promise.all(pending.values())
+   for(const record of retained)if(record.adapter&&!record.users){
+    record.adapter.close()
+    tasks.delete(record.key)
+   }
+   const bindings=new Map(scene.bindings.map(b=>[b.id,b])),parents=new Map(scene.nodes.map(n=>[n.id,n])),readings={}
+   for(const n of scene.nodes){
+    const b=bindings.get(n.bindingId??(n.inherit?parents.get(n.parentId)?.bindingId:null))
+    readings[n.id]=resolveReading(b)
+   }
+   return readings
+  },
+  reset(id){
+   for(const record of tasks.values())if(record.sourceId===id&&record.adapter){
+    record.adapter.close()
+    const c=config(id)
+    if(!c||c.protocol==='rest')continue
+    let key
+    try{key=c.secret?box.open(c.id,c.secret):undefined}catch{continue}
+    record.adapter=createStreamAdapter(c,key)
+    if(record.users)record.adapter.start()
+   }
+  },
+  async test(b,actor='owner',ip=''){
+   if(!canRead(b)){
+    audit('source.test','error','device:'+b.deviceInstanceId,actor,ip)
+    return {...unavailable('unauthorized','来源未批准或待配置凭证'),diagnostics:{}}
+   }
+   const t=task(b)
+   if(!t){
+    audit('source.test','error','device:'+b.deviceInstanceId,actor,ip)
+    return {...unavailable('offline','调度容量已满'),diagnostics:{}}
+   }
+   t.used=Date.now()
+   t.adapter?.start()
+   const sample=await (t.adapter?t.adapter.waitFor(b.externalDeviceId):t.hub.poll())
+   const reading=mapRecord(sample,b,b.sourceVersion)
+   const diagnostic=diagnosticSample(sample,b)
+   if(t.adapter&&!t.users){
+    t.adapter.close()
+    tasks.delete(t.key)
+   }
+   audit('source.test',reading.quality==='live'?'success':'error','device:'+b.deviceInstanceId,actor,ip)
+   return {...reading,diagnostics:{httpStatus:sample?.httpStatus,durationMs:sample?.durationMs,sample:diagnostic.text,truncated:diagnostic.truncated}}
+  },
+ }
+}

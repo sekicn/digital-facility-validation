@@ -1,0 +1,788 @@
+
+> digital-facility-validation@1.0.0 ci
+> npm run build && npm test && npm run e2e
+
+
+> digital-facility-validation@1.0.0 build
+> npm run typecheck && npm run build:legacy && vite build apps/studio
+
+
+> digital-facility-validation@1.0.0 typecheck
+> vue-tsc --noEmit
+
+
+> digital-facility-validation@1.0.0 build:legacy
+> vite build apps/legacy-room
+
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 32 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.71 kB │ gzip:   0.48 kB
+dist/assets/index-dc_qUOFO.css   36.37 kB │ gzip:   7.79 kB
+dist/assets/index-CBAzJu6W.js   666.49 kB │ gzip: 183.08 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 857ms
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 1598 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                                                       0.45 kB │ gzip:   0.32 kB
+dist/assets/index-B6f2wTyC.css                                       33.00 kB │ gzip:   8.16 kB
+dist/assets/Viewer-DYaIaMlz.js                                        0.13 kB │ gzip:   0.13 kB
+dist/assets/gizmo-EvpF7uW2.js                                        22.75 kB │ gzip:   5.73 kB
+dist/assets/Editor-D_wpJMnd.js                                       67.03 kB │ gzip:  23.13 kB
+dist/assets/index-D-hmMZS2.js                                        74.15 kB │ gzip:  29.33 kB
+dist/assets/Viewer.vue_vue_type_script_setup_true_lang-CCqpKzTE.js  803.03 kB │ gzip: 228.24 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 1.74s
+
+> digital-facility-validation@1.0.0 test
+> NODE_ENV=test node --test tests/*.test.mjs
+
+TAP version 13
+# Subtest: 测试记录接受 0、false，拒绝非数字
+ok 1 - 测试记录接受 0、false，拒绝非数字
+  ---
+  duration_ms: 6.4615
+  type: 'test'
+  ...
+# Subtest: 普通 HTTP GET → PUT → GET 集合读回 24.1 → 41.8
+ok 2 - 普通 HTTP GET → PUT → GET 集合读回 24.1 → 41.8
+  ---
+  duration_ms: 80.857667
+  type: 'test'
+  ...
+# P1-05 PostgreSQL JSONB、S3 PUT/GET、重复幂等和不可变冲突通过
+# Subtest: P1-05 PostgreSQL/S3 发布归档真实读写、幂等和不可变冲突
+ok 3 - P1-05 PostgreSQL/S3 发布归档真实读写、幂等和不可变冲突
+  ---
+  duration_ms: 2776.485417
+  type: 'test'
+  ...
+# (node:88084) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: P1-06 同根版本差异、跨根拒绝、选择性迁移与发布快照隔离
+ok 4 - P1-06 同根版本差异、跨根拒绝、选择性迁移与发布快照隔离
+  ---
+  duration_ms: 1025.240792
+  type: 'test'
+  ...
+# (node:88085) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# vessel-draco.glb 5452 bytes [ 1.409999966621399, 2, 1.409999966621399 ] 三角面 2048
+# vessel-meshopt.glb 36032 bytes [ 1.409999966621399, 2, 1.409999966621399 ] 三角面 2048
+# textured-ktx2.glb 1524 bytes [ 2, 2, 0 ] 三角面 2
+# Subtest: P1-03 Draco/Meshopt/KTX2 真实上传、统计与原件回读
+ok 5 - P1-03 Draco/Meshopt/KTX2 真实上传、统计与原件回读
+  ---
+  duration_ms: 1070.12775
+  type: 'test'
+  ...
+# Subtest: P1-03 未知必需扩展和损坏压缩数据拒绝且不留资产
+ok 6 - P1-03 未知必需扩展和损坏压缩数据拒绝且不留资产
+  ---
+  duration_ms: 432.232917
+  type: 'test'
+  ...
+# Subtest: P1-03 仅专用 KTX2 worker 放宽动态代码策略，主页面保持禁止 eval
+ok 7 - P1-03 仅专用 KTX2 worker 放宽动态代码策略，主页面保持禁止 eval
+  ---
+  duration_ms: 34.228917
+  type: 'test'
+  ...
+# Subtest: P1-03 未使用 KTX2 的引擎销毁不释放未创建的转码 worker
+ok 8 - P1-03 未使用 KTX2 的引擎销毁不释放未创建的转码 worker
+  ---
+  duration_ms: 13.073208
+  type: 'test'
+  ...
+# (node:88086) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# P1-05 离线 ZIP 校验和、静态模型/读数、非实时提示、无 API 连接均通过
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: P1-05 静态离线包无密钥、可查看且上游变化后不更新
+ok 9 - P1-05 静态离线包无密钥、可查看且上游变化后不更新
+  ---
+  duration_ms: 5545.400166
+  type: 'test'
+  ...
+# (node:88087) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# ZIP 841 bytes · 原始/GLB 摘要匹配、纹理 2×2、导入绑定待配置
+# Subtest: AC-02/16/17 带纹理 ZIP、入口选择、原文件、校验和与空目录导入
+ok 10 - AC-02/16/17 带纹理 ZIP、入口选择、原文件、校验和与空目录导入
+  ---
+  duration_ms: 1230.549375
+  type: 'test'
+  ...
+# Subtest: AC-05/07 层级重挂、分组等比缩放和热点局部坐标
+ok 11 - AC-05/07 层级重挂、分组等比缩放和热点局部坐标
+  ---
+  duration_ms: 311.659291
+  type: 'test'
+  ...
+# policy: denied data source target
+# 实际请求数 3 · 单设备/集合 · 0/false · 正式密文轮换
+# Subtest: REST 正式登记、单设备和集合真实 GET、脱敏、密文轮换及发布阻断
+ok 12 - REST 正式登记、单设备和集合真实 GET、脱敏、密文轮换及发布阻断
+  ---
+  duration_ms: 2271.028625
+  type: 'test'
+  ...
+# Subtest: AC-01/02/04 资产新版本不可变、同哈希去重且命名版本与发布继续保护旧引用
+ok 13 - AC-01/02/04 资产新版本不可变、同哈希去重且命名版本与发布继续保护旧引用
+  ---
+  duration_ms: 451.259
+  type: 'test'
+  ...
+# Subtest: AC-03/04 场景软删除与归档独立、可恢复且保留一个可编辑场景
+ok 14 - AC-03/04 场景软删除与归档独立、可恢复且保留一个可编辑场景
+  ---
+  duration_ms: 130.325709
+  type: 'test'
+  ...
+# Subtest: AC-16/17 项目迁移只注册 v1，高版本要求升级且冲突 ID 全图重写
+ok 15 - AC-16/17 项目迁移只注册 v1，高版本要求升级且冲突 ID 全图重写
+  ---
+  duration_ms: 534.329917
+  type: 'test'
+  ...
+# Subtest: AC-01 跨资产根的 GLB 与 ZIP 版本上传明确冲突且同根去重
+ok 16 - AC-01 跨资产根的 GLB 与 ZIP 版本上传明确冲突且同根去重
+  ---
+  duration_ms: 991.257166
+  type: 'test'
+  ...
+# Subtest: AC-16 全新多版本根在重复导入时保持整根映射和哈希复用
+ok 17 - AC-16 全新多版本根在重复导入时保持整根映射和哈希复用
+  ---
+  duration_ms: 705.824875
+  type: 'test'
+  ...
+# Subtest: AC-16 部分已存在且根版本被占用时保留现有根并分配新版本
+ok 18 - AC-16 部分已存在且根版本被占用时保留现有根并分配新版本
+  ---
+  duration_ms: 870.442625
+  type: 'test'
+  ...
+# Subtest: AC-16 跨现有根不兼容的导入返回冲突且数据库文件完整不变
+ok 19 - AC-16 跨现有根不兼容的导入返回冲突且数据库文件完整不变
+  ---
+  duration_ms: 665.814667
+  type: 'test'
+  ...
+# Subtest: AC-16 包内重复 rootId/version 在写入前拒绝
+ok 20 - AC-16 包内重复 rootId/version 在写入前拒绝
+  ---
+  duration_ms: 338.152875
+  type: 'test'
+  ...
+# Subtest: AC-16 manifest.assets 的 null、数组与错误字段类型统一 422 且不留脏记录
+ok 21 - AC-16 manifest.assets 的 null、数组与错误字段类型统一 422 且不留脏记录
+  ---
+  duration_ms: 279.431792
+  type: 'test'
+  ...
+# Subtest: P1-01 包围盒最小边、中心和最大边对齐不直接修改原文档
+ok 22 - P1-01 包围盒最小边、中心和最大边对齐不直接修改原文档
+  ---
+  duration_ms: 1.73775
+  type: 'test'
+  ...
+# Subtest: P1-01 三对象按中心等距分布并固定首尾
+ok 23 - P1-01 三对象按中心等距分布并固定首尾
+  ---
+  duration_ms: 0.597708
+  type: 'test'
+  ...
+# Subtest: P1-01 分组内对象按父矩阵换算且父子同时选中只移动父级
+ok 24 - P1-01 分组内对象按父矩阵换算且父子同时选中只移动父级
+  ---
+  duration_ms: 0.294292
+  type: 'test'
+  ...
+# Subtest: P1-01 锁定、缺失和无效包围盒给出可定位错误
+ok 25 - P1-01 锁定、缺失和无效包围盒给出可定位错误
+  ---
+  duration_ms: 0.241125
+  type: 'test'
+  ...
+# Subtest: P1-01 Scene v1 可选相机书签通过 Schema，名称与数量受限
+ok 26 - P1-01 Scene v1 可选相机书签通过 Schema，名称与数量受限
+  ---
+  duration_ms: 115.850084
+  type: 'test'
+  ...
+# (node:88089) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: P1-03 标签超过 24 时选中与异常优先，其余按距离补足
+ok 27 - P1-03 标签超过 24 时选中与异常优先，其余按距离补足
+  ---
+  duration_ms: 0.618
+  type: 'test'
+  ...
+# Subtest: P1-03 距离 LOD 只处理可安全减面的 Float32 网格并保留原几何
+ok 28 - P1-03 距离 LOD 只处理可安全减面的 Float32 网格并保留原几何
+  ---
+  duration_ms: 50.43975
+  type: 'test'
+  ...
+# Subtest: P1-03 原生实例化资产按内部实例统计三角面与包围盒
+ok 29 - P1-03 原生实例化资产按内部实例统计三角面与包围盒
+  ---
+  duration_ms: 333.927625
+  type: 'test'
+  ...
+# (node:88090) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: P1-04 多 Editor 最小权限、独立预览与 Owner-only 管理面
+ok 30 - P1-04 多 Editor 最小权限、独立预览与 Owner-only 管理面
+  ---
+  duration_ms: 350.156625
+  type: 'test'
+  ...
+# Subtest: P1-04 发布会话/清单/模型/遥测/拒绝均留脱敏访问日志
+ok 31 - P1-04 发布会话/清单/模型/遥测/拒绝均留脱敏访问日志
+  ---
+  duration_ms: 332.166542
+  type: 'test'
+  ...
+# Subtest: P1-04 008 审计迁移保留旧记录并默认 Owner
+ok 32 - P1-04 008 审计迁移保留旧记录并默认 Owner
+  ---
+  duration_ms: 6.219375
+  type: 'test'
+  ...
+# (node:88091) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# 真实上游并发 { sourceMax: 1, globalMax: 4, durationMs: 211, requests: 7 }
+# Subtest: 同一来源 A/B 真实请求串行且全局上游 in-flight 不超过 4
+ok 33 - 同一来源 A/B 真实请求串行且全局上游 in-flight 不超过 4
+  ---
+  duration_ms: 510.111042
+  type: 'test'
+  ...
+# Subtest: 诊断只含映射记录字段、真实 HTTP 状态与耗时，样例 UTF-8 不超过 4 KiB
+ok 34 - 诊断只含映射记录字段、真实 HTTP 状态与耗时，样例 UTF-8 不超过 4 KiB
+  ---
+  duration_ms: 24.737167
+  type: 'test'
+  ...
+# Subtest: 006 迁移旧 Scene v1 为可复用设备目录且不改稳定 deviceInstanceId
+ok 35 - 006 迁移旧 Scene v1 为可复用设备目录且不改稳定 deviceInstanceId
+  ---
+  duration_ms: 7.96375
+  type: 'test'
+  ...
+# Subtest: 设备目录 API 跨场景复用，公开清单冻结 alias 与显式字段并支持安全链接
+ok 36 - 设备目录 API 跨场景复用，公开清单冻结 alias 与显式字段并支持安全链接
+  ---
+  duration_ms: 201.943584
+  type: 'test'
+  ...
+# policy: denied REST address
+# Subtest: DNS 多地址与 IPv6 只按精确白名单连接并固定地址
+ok 37 - DNS 多地址与 IPv6 只按精确白名单连接并固定地址
+  ---
+  duration_ms: 40.097292
+  type: 'test'
+  ...
+# policy: denied data source target
+# policy: denied redirect or address
+# policy: denied REST address
+# policy: denied REST address
+# Subtest: owner-only 审计覆盖登录、上传、来源、测试、发布、导入、撤销和 SSRF 拒绝
+ok 38 - owner-only 审计覆盖登录、上传、来源、测试、发布、导入、撤销和 SSRF 拒绝
+  ---
+  duration_ms: 455.582125
+  type: 'test'
+  ...
+# 安全扫描 { packageFiles: 5, distFiles: 15, networkBytes: 27527, sseBytes: 209 }
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC16/17/19 导出全文件、bundle、Chrome 网络与 SSE 不泄露随机秘密，目录绑定与安全链接可见
+ok 39 - AC16/17/19 导出全文件、bundle、Chrome 网络与 SSE 不泄露随机秘密，目录绑定与安全链接可见
+  ---
+  duration_ms: 3357.940333
+  type: 'test'
+  ...
+# policy: denied endpoint
+# policy: denied endpoint
+# policy: denied endpoint
+# policy: denied endpoint
+# policy: denied endpoint
+# policy: denied endpoint
+# (node:88092) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: 公开 Schema 对齐；JSON Pointer 转义、合法 0 / false、过期未知及无映射
+ok 40 - 公开 Schema 对齐；JSON Pointer 转义、合法 0 / false、过期未知及无映射
+  ---
+  duration_ms: 7.291167
+  type: 'test'
+  ...
+# policy: denied redirect or address
+# Subtest: AC-20 默认禁止未登记目标，精确 IP、端口与路径，拒绝重定向、超限响应
+ok 41 - AC-20 默认禁止未登记目标，精确 IP、端口与路径，拒绝重定向、超限响应
+  ---
+  duration_ms: 137.62675
+  type: 'test'
+  ...
+# 422 {"error":"GLB 2.0 签名或长度不正确"}
+# 422 {"error":"GLB 2.0 签名或长度不正确"}
+# 422 {"error":"仅支持自包含三角网格 GLB 和已批准压缩扩展，禁止外链、未知扩展和骨骼"}
+# 413 {"error":"上传超过 12 MiB"}
+# 读取 GLB d5a80ec9bdb4cbbb6ce1ac8b48cc5803278a44a5636dcab120f4fac6e794d45c 2048 面
+# Subtest: AC-03 错误上传零文件零记录；AC-01 回读原件；权限、409 和引用保护
+ok 42 - AC-03 错误上传零文件零记录；AC-01 回读原件；权限、409 和引用保护
+  ---
+  duration_ms: 637.366875
+  type: 'test'
+  ...
+# Subtest: AC-18 分享令牌过期后拒绝所有资源；真实 SSE 首帧、心跳与重新订阅
+ok 43 - AC-18 分享令牌过期后拒绝所有资源；真实 SSE 首帧、心跳与重新订阅
+  ---
+  duration_ms: 15316.293458
+  type: 'test'
+  ...
+# Subtest: AC-06 待配置绑定可存草稿，发布与映射测试仍校验完整性
+ok 44 - AC-06 待配置绑定可存草稿，发布与映射测试仍校验完整性
+  ---
+  duration_ms: 148.93575
+  type: 'test'
+  ...
+# Subtest: AC-02/04 现有 001–005 数据库增量升级并保留资产与场景
+ok 45 - AC-02/04 现有 001–005 数据库增量升级并保留资产与场景
+  ---
+  duration_ms: 5.29675
+  type: 'test'
+  ...
+# (node:88093) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# policy: denied data source target
+# MQTT 管理测试完成 {
+#   mqttAttempts: 1,
+#   mqttClients: 0,
+#   subscriptions: 1,
+#   sseAttempts: 0,
+#   sseClients: 0,
+#   wsAttempts: 0,
+#   wsClients: 0
+# }
+# MQTT 发布响应 200 200
+# MQTT 发布首帧完成 {
+#   mqttAttempts: 2,
+#   mqttClients: 1,
+#   subscriptions: 1,
+#   sseAttempts: 0,
+#   sseClients: 0,
+#   wsAttempts: 0,
+#   wsClients: 0
+# }
+# MQTT 两访客共享 1 条上游连接；断开后客户端 0
+# Subtest: P1-02 MQTT API → 密文 → 发布 → 两访客共享上游 → 断开释放
+ok 46 - P1-02 MQTT API → 密文 → 发布 → 两访客共享上游 → 断开释放
+  ---
+  duration_ms: 1040.090042
+  type: 'test'
+  ...
+# Subtest: P1-02 SSE/WS 共用管理映射测试且 sources.protocol 增量迁移保留旧来源
+ok 47 - P1-02 SSE/WS 共用管理映射测试且 sources.protocol 增量迁移保留旧来源
+  ---
+  duration_ms: 136.735959
+  type: 'test'
+  ...
+# policy: denied data source target
+# policy: denied data source target
+# Subtest: P1-02 协议白名单精确匹配 scheme、目标、模式与 MQTT 只读用户名
+ok 48 - P1-02 协议白名单精确匹配 scheme、目标、模式与 MQTT 只读用户名
+  ---
+  duration_ms: 1.292583
+  type: 'test'
+  ...
+# MQTT 实际合并更新 4 次/秒，重连尝试 3
+# Subtest: P1-02 MQTT 真实订阅按主题映射设备、错误恢复、限频、重连和生命周期
+ok 49 - P1-02 MQTT 真实订阅按主题映射设备、错误恢复、限频、重连和生命周期
+  ---
+  duration_ms: 2419.710042
+  type: 'test'
+  ...
+# Subtest: P1-02 SSE 真实连接、更新、错误、重连与关闭
+ok 50 - P1-02 SSE 真实连接、更新、错误、重连与关闭
+  ---
+  duration_ms: 986.57725
+  type: 'test'
+  ...
+# Subtest: P1-02 WS 真实连接、更新、错误、重连与关闭
+ok 51 - P1-02 WS 真实连接、更新、错误、重连与关闭
+  ---
+  duration_ms: 991.210208
+  type: 'test'
+  ...
+# Subtest: P1-02 未批准私网目标在发包前拒绝且诊断不含密钥
+ok 52 - P1-02 未批准私网目标在发包前拒绝且诊断不含密钥
+  ---
+  duration_ms: 21.644583
+  type: 'test'
+  ...
+1..52
+# tests 52
+# suites 0
+# pass 52
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 19008.640375
+
+> digital-facility-validation@1.0.0 e2e
+> NODE_ENV=test node --test --test-concurrency=1 tests/*.e2e.mjs
+
+TAP version 13
+# (node:88164) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# P1-06 双真实模型预览、选择性迁移、一次撤销与发布快照不变通过
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: P1-06 真实模型差异预览、选择性迁移与单次撤销
+ok 1 - P1-06 真实模型差异预览、选择性迁移与单次撤销
+  ---
+  duration_ms: 3302.647708
+  type: 'test'
+  ...
+# (node:88177) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# P1-03 视觉对照 draco MAE 0.0005124767921495815
+# P1-03 视觉对照 meshopt MAE 0.0004920835581932274
+# P1-03 视觉对照 ktx2 MAE 0.0020649179532697746
+# P1-03 Draco 解码 503：明确失败、对象列表保留、未冒充加载成功
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: P1-03 三种压缩模型真实解码、视觉对照与解码失败列表降级
+ok 2 - P1-03 三种压缩模型真实解码、视觉对照与解码失败列表降级
+  ---
+  duration_ms: 4789.072209
+  type: 'test'
+  ...
+# (node:88209) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-08 登录前的 online 事件不会触发空文档保存
+ok 3 - AC-08 登录前的 online 事件不会触发空文档保存
+  ---
+  duration_ms: 1188.62825
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-06/08 离线草稿保留并在 online 后自动保存、确认后清理
+ok 4 - AC-06/08 离线草稿保留并在 online 后自动保存、确认后清理
+  ---
+  duration_ms: 2612.889833
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-06 未完成设备绑定的草稿会自动保存
+ok 5 - AC-06 未完成设备绑定的草稿会自动保存
+  ---
+  duration_ms: 2577.894459
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-09 连续 20 次编辑、撤销和重做恢复同一份 Scene JSON
+ok 6 - AC-09 连续 20 次编辑、撤销和重做恢复同一份 Scene JSON
+  ---
+  duration_ms: 1290.888167
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-08 两个独立浏览器上下文产生 409，可比较并保留冲突副本
+ok 7 - AC-08 两个独立浏览器上下文产生 409，可比较并保留冲突副本
+  ---
+  duration_ms: 4541.919541
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-09 保存中撤销后仍协调 revision 并保存当前内容
+ok 8 - AC-09 保存中撤销后仍协调 revision 并保存当前内容
+  ---
+  duration_ms: 2511.32925
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-08 撤销使延迟失败过期，不覆盖状态或重建重试
+ok 9 - AC-08 撤销使延迟失败过期，不覆盖状态或重建重试
+  ---
+  duration_ms: 2699.999667
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-08 卸载后的延迟失败不得覆盖状态或重试
+ok 10 - AC-08 卸载后的延迟失败不得覆盖状态或重试
+  ---
+  duration_ms: 2615.524042
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-08 持续失败按 1.5 秒起步指数退避并以 30 秒封顶
+ok 11 - AC-08 持续失败按 1.5 秒起步指数退避并以 30 秒封顶
+  ---
+  duration_ms: 808.7765
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-06/08 两个场景往返恢复各自草稿与选中节点
+ok 12 - AC-06/08 两个场景往返恢复各自草稿与选中节点
+  ---
+  duration_ms: 1884.9585
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-06/08 切换与 reload 保留尚未决策的本地草稿
+ok 13 - AC-06/08 切换与 reload 保留尚未决策的本地草稿
+  ---
+  duration_ms: 1484.038875
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-09 服务器已接受但响应悬空时保留撤销后的草稿
+ok 14 - AC-09 服务器已接受但响应悬空时保留撤销后的草稿
+  ---
+  duration_ms: 2559.439333
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-06/08 延迟恢复读取不得清除载入期间的新编辑
+ok 15 - AC-06/08 延迟恢复读取不得清除载入期间的新编辑
+  ---
+  duration_ms: 3422.0835
+  type: 'test'
+  ...
+# (node:88372) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: 首项目指引直接创建模板，并为内置测试来源提供可验证的映射默认值
+ok 16 - 首项目指引直接创建模板，并为内置测试来源提供可验证的映射默认值
+  ---
+  duration_ms: 1897.628125
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: 机房与泵站共享专业大屏，1080p 可读、键盘可选、全屏且异常不冒充正常
+ok 17 - 机房与泵站共享专业大屏，1080p 可读、键盘可选、全屏且异常不冒充正常
+  ---
+  duration_ms: 8255.3325
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-23 机柜选择、开门抽拉、正面详情、U 位与确认
+ok 18 - AC-23 机柜选择、开门抽拉、正面详情、U 位与确认
+  ---
+  duration_ms: 1460.417625
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-23 禁用 WebGL 列表及告警
+ok 19 - AC-23 禁用 WebGL 列表及告警
+  ---
+  duration_ms: 791.908375
+  type: 'test'
+  ...
+# (node:88429) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# P1-01 真实 UI：3 对象多选、中心分布、Y 对齐、一次撤销、书签保存/应用/重载通过
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: P1-01 多选布局、单命令撤销与相机书签保存重载
+ok 20 - P1-01 多选布局、单命令撤销与相机书签保存重载
+  ---
+  duration_ms: 2183.572042
+  type: 'test'
+  ...
+# (node:88442) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# P1-03 实际渲染 {
+#   baselineText: '已载入 8 / 8　 ·　米 / Y 向上 · 21186 面 · 59 Draw Call · 失败 0\\n' +
+#     '· LOD 0 · 标签 8 · 实例 0',
+#   batchText: '已载入 1 / 1　 ·　米 / Y 向上 · 16986 面 · 9 Draw Call · 失败 0\\n' +
+#     '· LOD 0 · 标签 1 · 实例 24',
+#   nearText: '已载入 12 / 12　 ·　米 / Y 向上 · 31778 面 · 87 Draw Call · 失败 0\\n' +
+#     '· LOD 24 · 标签 12 · 实例 0',
+#   farText: '已载入 12 / 12　 ·　米 / Y 向上 · 20258 面 · 87 Draw Call · 失败 0\\n' +
+#     '· LOD 24 · 标签 12 · 实例 0',
+#   labels: 24,
+#   objects: 30
+# }
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: P1-03 实例化 Draw Call、距离 LOD 与标签密度真实场景
+ok 21 - P1-03 实例化 Draw Call、距离 LOD 与标签密度真实场景
+  ---
+  duration_ms: 2673.684209
+  type: 'test'
+  ...
+# AC-01/04 d5a80ec9bdb4cbbb6ce1ac8b48cc5803278a44a5636dcab120f4fac6e794d45c 两实例 [
+#   [ '北罐', [ -1.5, 0, 0 ], [ 1, 1.2, 1 ], [ 0, 0.5235987755982988, 0 ] ],
+#   [ '南罐', [ 1.5, 0, 0 ], [ 1, 0.8, 1 ], [ 0, 0.7853981633974483, 0 ] ]
+# ]
+# AC-08 新 Node PID（非容器重启），SQLite 草稿/相机/绑定/资产、命名版本与发布快照回读一致
+# AC-14 同开两页 SSE 2 4.3 秒内上游 GET 2
+# AC-11 24.1 → 41.8，越限延迟 ms 1312
+# AC-15 旧版冻结，新版显示修改；Viewer 写入和跨发布均 403
+# AC-12/13 missing-field no_data 缺少字段 未知、—，恢复为 0，GET 间隔 ms 2009
+# AC-12/13 invalid-json error JSON 未知、—，恢复为 0，GET 间隔 ms 4171
+# AC-12/13 limited stale 429 未知、—，恢复为 0，GET 间隔 ms 4131
+# AC-12/13 flaky stale 500 未知、—，恢复为 0，GET 间隔 ms 4182
+# AC-12/13 slow stale 请求超时 未知、—，恢复为 0，GET 间隔 ms 9044
+# AC-12/13 unauthorized unauthorized 401 未知、—，恢复为 0，GET 间隔 ms 30004
+# AC-14 后台轮询最小间隔 ms 2004
+# AC-18 已开 SSE 断开，manifest/model/telemetry 直接请求 403
+# AC-19 bundle、请求 URL、浏览器 JSON、服务 stderr 与草稿抽查通过
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: 真实 GLB → 双实例 → REST 映射 → 重启 → SSE → 发布隔离与撤销
+ok 22 - 真实 GLB → 双实例 → REST 映射 → 重启 → SSE → 发布隔离与撤销
+  ---
+  duration_ms: 74529.776834
+  type: 'test'
+  ...
+# (node:88525) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-21 禁用 WebGL 时编辑器保留对象属性并明确禁用画布工具
+ok 23 - AC-21 禁用 WebGL 时编辑器保留对象属性并明确禁用画布工具
+  ---
+  duration_ms: 1347.615917
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-21 禁用 WebGL 的发布 Viewer 保留对象列表和真实 REST 映射
+ok 24 - AC-21 禁用 WebGL 的发布 Viewer 保留对象列表和真实 REST 映射
+  ---
+  duration_ms: 1389.1535
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-21 运行中 WEBGL_lose_context 不中断 Viewer 列表、读数和 SSE
+ok 25 - AC-21 运行中 WEBGL_lose_context 不中断 Viewer 列表、读数和 SSE
+  ---
+  duration_ms: 1451.032666
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-21 同一 assetVersionId 的多个失败实例只计一个失败资产
+ok 26 - AC-21 同一 assetVersionId 的多个失败实例只计一个失败资产
+  ---
+  duration_ms: 1229.828583
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-21 移除失败资产后 sync 将失败计数重算为零
+ok 27 - AC-21 移除失败资产后 sync 将失败计数重算为零
+  ---
+  duration_ms: 1229.603708
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-22 场景往返恢复各自默认相机
+ok 28 - AC-22 场景往返恢复各自默认相机
+  ---
+  duration_ms: 2067.917958
+  type: 'test'
+  ...
+# AC-22 共享引擎资源采样 {"baseline":{"faces":0,"calls":1,"geometries":1,"textures":0},"loaded":{"faces":4,"calls":3,"geometries":2,"textures":2},"released":{"faces":0,"calls":1,"geometries":1,"textures":1},"textureDisposals":1}
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-22 共享引擎按引用释放纹理并在 dispose 取消加载、帧和监听
+ok 29 - AC-22 共享引擎按引用释放纹理并在 dispose 取消加载、帧和监听
+  ---
+  duration_ms: 2048.938916
+  type: 'test'
+  ...
+# AC-22 旧引擎压力采样 {"cycles":20,"contextsLost":20,"rootsRemaining":0,"canvasesConnected":0,"callbacksStable":20,"loadedCounts":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"geometries":550,"geometryDisposals":550,"textures":0,"textureDisposals":0,"pendingFrames":0,"modelRequests":40}
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-22 20 次共享引擎压力循环保留并验证每个旧 GL 上下文
+ok 30 - AC-22 20 次共享引擎压力循环保留并验证每个旧 GL 上下文
+  ---
+  duration_ms: 4709.423042
+  type: 'test'
+  ...
+# AC-22 最后预览退出静默窗口 {"quietMs":1400,"browser":4,"active":0}
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-22 每次预览仅一条 SSE，退出后连接和重试均清理
+ok 31 - AC-22 每次预览仅一条 SSE，退出后连接和重试均清理
+  ---
+  duration_ms: 4469.654083
+  type: 'test'
+  ...
+# AC-22 资源采样 {"switches":40,"baselines":{"循环水泵站":{"geometries":50,"textures":1},"小型机房":{"geometries":71,"textures":1}},"first":{"name":"循环水泵站","cycle":-1,"geometries":50,"textures":1,"modelRequests":8},"last":{"name":"循环水泵站","cycle":19,"geometries":50,"textures":1,"modelRequests":88},"modelRequests":88,"telemetryRequests":0,"telemetryClosed":0,"activeTelemetry":0}
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-22 机房与泵站往返 20 次无旧对象、加载或资源增长
+ok 32 - AC-22 机房与泵站往返 20 次无旧对象、加载或资源增长
+  ---
+  duration_ms: 7024.731875
+  type: 'test'
+  ...
+# (node:88684) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# P1-04 真实 UI：Editor 无 Owner 按钮且可预览；Owner 可筛选发布访问日志
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: P1-04 Editor 界面最小权限与 Owner 审计/发布访问界面
+ok 33 - P1-04 Editor 界面最小权限与 Owner 审计/发布访问界面
+  ---
+  duration_ms: 1723.712375
+  type: 'test'
+  ...
+# (node:88700) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# P1-02 UI：SSE 登记、密文更新、真实 26.4 映射通过；浏览器直连上游/密钥 URL 为 0
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: P1-02 Owner 通过 UI 登记 SSE、保存密文并完成真实映射
+ok 34 - P1-02 Owner 通过 UI 登记 SSE、保存密文并完成真实映射
+  ---
+  duration_ms: 1652.189167
+  type: 'test'
+  ...
+# (node:88714) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: 空间工坊 · 真模型缩略图、键盘、预览与双尺寸工作区
+ok 35 - 空间工坊 · 真模型缩略图、键盘、预览与双尺寸工作区
+  ---
+  duration_ms: 3277.597291
+  type: 'test'
+  ...
+# (node:88732) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-02/22 真实创建机房和泵站，共享通用 scene-engine 且无固定场景依赖
+ok 36 - AC-02/22 真实创建机房和泵站，共享通用 scene-engine 且无固定场景依赖
+  ---
+  duration_ms: 3226.361625
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-01/02/04 资产版本上传和场景软删除恢复入口
+ok 37 - AC-01/02/04 资产版本上传和场景软删除恢复入口
+  ---
+  duration_ms: 1599.004375
+  type: 'test'
+  ...
+# Chrome 159.0.8154.113 未处理异常/意外404 0
+# Subtest: AC-02/05/07/16 纹理 ZIP 实际渲染，表面热点随父级且分组往返世界矩阵稳定
+ok 38 - AC-02/05/07/16 纹理 ZIP 实际渲染，表面热点随父级且分组往返世界矩阵稳定
+  ---
+  duration_ms: 1865.204125
+  type: 'test'
+  ...
+1..38
+# tests 38
+# suites 0
+# pass 38
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 176217.259

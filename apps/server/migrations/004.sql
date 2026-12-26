@@ -1,0 +1,4 @@
+BEGIN IMMEDIATE;
+CREATE TABLE presets (name TEXT PRIMARY KEY, binding TEXT NOT NULL);
+PRAGMA user_version=4;
+COMMIT;

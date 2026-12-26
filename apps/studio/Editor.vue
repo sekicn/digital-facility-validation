@@ -1,0 +1,1121 @@
+<script setup lang="ts">
+import { ref, computed, onMounted, watch, onBeforeUnmount } from 'vue'
+import {ancestors,reparent,tree} from '../../packages/scene-engine/tree'
+import {Eye,EyeOff,Lock,Unlock,MapPin,Folder,Settings2} from 'lucide-vue-next'
+import {readDraft,saveDraft,clearDraft} from './drafts'
+import Viewer from './Viewer.vue'
+import Thumbnail from './Thumbnail.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
+import PromptDialog from './PromptDialog.vue'
+import AssetDiff from './AssetDiff.vue'
+import {
+  Boxes,
+  Box,
+  Plus,
+  Layers,
+  Trash2,
+  Upload,
+  Play,
+  Save,
+  Undo2,
+  Redo2,
+  PanelLeft,
+  Move,
+  Rotate3D,
+  Scaling,
+  MousePointer2,
+  Copy,
+  Search,
+  Database,
+  Cloud,
+  ChevronDown,
+  Orbit,
+  SlidersHorizontal,
+  CircleCheck,
+  ScrollText,
+  X,
+} from 'lucide-vue-next'
+import Canvas from './Canvas.vue'
+import type { Scene, Model, Asset, Binding } from '../../packages/scene-contract'
+import { labels, type Reading, type DeviceInstance } from '../../packages/data-contract'
+import type { Mode } from './gizmo'
+import { api } from './api'
+
+interface Workspace {
+  scenes:{id:string,name:string,archived:boolean,deleted:boolean}[]
+  versions:{id:string,name:string,created:number}[]
+  draft: Scene
+  role:'owner'|'editor'
+  actor:string
+  assets: Asset[]
+  source?: string
+  sources:{id:string,label:string,mode:'collection'|'device',protocol:'rest'|'mqtt'|'sse'|'ws',period:number,requires_secret:number,hasSecret:number}[]
+  presets:{name:string,binding:Binding}[]
+  devices:DeviceInstance[]
+  releases: { id: string; revoked: number; expires: number }[]
+}
+const doc = ref<Scene>()
+const assets = ref<Asset[]>([])
+const releases = ref<Workspace['releases']>([])
+const source=ref('')
+const sources=ref<Workspace['sources']>([]),presets=ref<Workspace['presets']>([])
+const devices=ref<DeviceInstance[]>([])
+const sourceDialog=ref<HTMLDialogElement>(),publishDialog=ref<HTMLDialogElement>()
+const defaultSource=ref('')
+const sourceForm=ref({endpoint:'',label:'',mode:'collection' as 'collection'|'device',protocol:'rest' as 'rest'|'mqtt'|'sse'|'ws',period:10000,required:false})
+watch(()=>sourceForm.value.protocol,(protocol)=>{if(['sse','ws'].includes(protocol))sourceForm.value.mode='collection'})
+const secret=ref(''),selectedSource=ref('')
+const releaseDays=ref(1)
+const role=ref<'owner'|'editor'>('owner'),actor=ref('')
+const isOwner=computed(()=>role.value==='owner')
+interface AuditEntry {event:string;result:string;targetDigest:string;createdAt:number;actor:string;ipDigest:string}
+const auditDialog=ref<HTMLDialogElement>(),auditEntries=ref<AuditEntry[]>([]),auditRelease=ref('')
+async function loadAudit(){
+ auditEntries.value=await api<AuditEntry[]>(auditRelease.value?'manage/release-access/'+auditRelease.value+'?limit=50':'manage/audit-logs?limit=50')
+}
+async function openAudit(){
+ auditRelease.value=''
+ await loadAudit()
+ auditDialog.value?.showModal()
+}
+watch(auditRelease,()=>{if(auditDialog.value?.open)void action(loadAudit)})
+const previewId=ref('')
+const confirmDialog=ref<InstanceType<typeof ConfirmDialog>>()
+const promptDialog=ref<InstanceType<typeof PromptDialog>>()
+interface PromptField {key:string,label:string,value?:string,placeholder?:string,required?:boolean}
+function askConfirm(title:string,confirmText='确认',danger=false,description?:string){
+ return confirmDialog.value!.open({title,confirmText,danger,description})
+}
+function askPrompt(title:string,fields:PromptField[]){
+ return promptDialog.value!.open({title,fields})
+}
+async function togglePreview(){
+ if(preview.value){
+  const id=previewId.value
+  preview.value=false
+  previewId.value=''
+  if(id)await api('manage/previews/'+id,'DELETE').catch(()=>{})
+  return
+ }
+ const {id}=await api<{id:string}>('manage/previews','POST',doc.value)
+ previewId.value=id
+ preview.value=true
+}
+async function addSource(){
+ const {id}=await api<{id:string}>('manage/sources','POST',sourceForm.value)
+ selectedSource.value=id
+ sourceForm.value={endpoint:'',label:'',mode:'collection',protocol:'rest',period:10000,required:false}
+ await load()
+}
+async function setSecret(){
+ const value=secret.value
+ secret.value=''
+ await api('manage/sources/'+selectedSource.value+'/secret','PUT',{secret:value})
+ await load()
+}
+async function presetSave(){
+ const result=await askPrompt('设备档案名',[{key:'name',label:'档案名称',value:binding.value?.title}])
+ const name=result?.name.trim()
+ if(!name)return
+ await api('manage/presets','POST',{name,binding:binding.value})
+ await load()
+}
+function reuse(index:number){
+ const p=presets.value[index]?.binding
+ if(!p||!current.value)return
+ unbind()
+ const b:Binding={...JSON.parse(JSON.stringify(p)),id:uid()}
+ doc.value!.bindings.push(b)
+ current.value.bindingId=b.id
+}
+function reuseDevice(id:string){
+ const device=devices.value.find(item=>item.id===id)
+ if(!device||!current.value)return
+ unbind()
+ const b:Binding={...JSON.parse(JSON.stringify(device.binding)),id:uid(),deviceInstanceId:device.id,
+  sourceVersion:device.dataSourceId,externalDeviceId:device.externalDeviceId}
+ doc.value!.bindings.push(b)
+ current.value.bindingId=b.id
+}
+const bindingMode=computed(()=>sources.value.find(s=>s.id===binding.value?.sourceVersion)?.mode)
+const bindingProtocol=computed(()=>sources.value.find(s=>s.id===binding.value?.sourceVersion)?.protocol??'rest')
+
+const scenes=ref<Workspace['scenes']>([]),versions=ref<Workspace['versions']>([])
+const projects=ref<HTMLDialogElement>()
+const entryPicker=ref<HTMLDialogElement>(),candidates=ref<string[]>([]),entry=ref(''),pendingFile=ref<File>(),pendingRoot=ref('')
+const autoState=ref(''),compare=ref<Scene>()
+let autosave=0,retryDelay=1500
+let disposed=false,sceneGeneration=0,editGeneration=0,draftLoading=0
+const savingScenes=new Set<string>()
+const recovery=ref<Scene>()
+function selectDocument(scene:Scene){
+ clearTimeout(autosave)
+ sceneGeneration++
+ retryDelay=1500
+ autoState.value=''
+ const serial=JSON.stringify(scene)
+ history.value=[];future.value=[];last=JSON.stringify({...scene,revision:0})
+ saved.value=serial
+ doc.value=scene
+ restoreSelected(scene)
+ localStorage.setItem('studio:last',scene.sceneId)
+}
+function restoreSelected(scene:Scene){
+ const id=localStorage.getItem('studio:selected:'+scene.sceneId)
+ const restored=id&&scene.nodes.some(n=>n.id===id)?id:scene.nodes[0]?.id??''
+ selection.value=restored?[restored]:[]
+ selected.value=restored
+}
+async function newScene(from?:string){
+ const result=await askPrompt(from?'副本名称':'新场景名称',[{key:'name',label:'场景名称',value:from?'场景副本':'新建场景'}])
+ const name=result?.name.trim()
+ if(!name)return
+ if(dirty.value && !from && !await askConfirm('切换场景？','继续新建',false,'未保存编辑将保留在浏览器草稿。'))return
+ const d=await api<Scene>('manage/scenes','POST',{name,from,copy:from&&autoState.value==='版本冲突'?doc.value:undefined})
+ await load(true,d.sceneId)
+ projects.value?.close()
+}
+async function template(key:string){
+ const d=await api<Scene>('manage/templates/'+key,'POST',{})
+ await load(true,d.sceneId)
+ projects.value?.close()
+}
+function configureFirst(){
+ if(!doc.value)return
+ const target=doc.value.nodes.find(n=>n.kind!=='group'&&!n.bindingId)??doc.value.nodes.find(n=>n.kind!=='group')
+ if(!target)return
+ selected.value=target.id
+ tab.value='数据绑定'
+ sceneSettings.value=false
+}
+async function switchScene(id:string){
+ if(doc.value?.sceneId===id){projects.value?.close();return}
+ if(dirty.value && !await askConfirm('切换场景？','继续切换',false,'未保存编辑将保留在浏览器草稿。'))return
+ await load(true,id)
+ projects.value?.close()
+}
+async function toggleArchive(id:string,archived:boolean){
+ await api('manage/scenes/'+id,'PATCH',{archived})
+ if(archived&&id===doc.value?.sceneId){localStorage.removeItem('studio:last');await load(true,'')}
+ else await load()
+}
+async function softDeleteScene(id:string){
+ if(!await askConfirm('软删除此场景？','确认删除',true,'可在场景管理中恢复。'))return
+ await api('manage/scenes/'+id,'DELETE')
+ if(id===doc.value?.sceneId){localStorage.removeItem('studio:last');await load(true,'')}
+ else await load()
+}
+async function restoreDeletedScene(id:string){
+ await api('manage/scenes/'+id+'/restore','POST',{})
+ await load()
+}
+async function projectImport(e:Event){
+ const input=e.target as HTMLInputElement
+ const file=input.files?.[0]
+ input.value=''
+ if(!file)return
+ await action(async()=>{
+ const scene=await api<Scene>('manage/projects','POST',file)
+ await load(true,scene.sceneId)
+ projects.value?.close()
+ feedback('项目包已导入')
+ })
+}
+async function snapshot(){
+ await saveIfNeeded()
+ const result=await askPrompt('版本名称',[{key:'name',label:'版本名称',value:'版本 r'+doc.value?.revision}])
+ const name=result?.name.trim()
+ if(name){
+  await api('manage/versions','POST',{name,scene:doc.value!.sceneId,revision:doc.value!.revision})
+  await load()
+ }
+}
+async function restoreVersion(id:string){
+ if(!await askConfirm('将此版本恢复为新的草稿修订？','确认恢复'))return
+ await saveIfNeeded()
+ const next=await api<Scene>('manage/versions/'+id+'/restore','POST',{scene:doc.value!.sceneId,revision:doc.value!.revision})
+ selectDocument(next)
+ await load()
+}
+async function editAsset(a:Asset){
+ const result=await askPrompt('名称和标签',[
+  {key:'name',label:'资产名称',value:a.name},
+  {key:'tags',label:'资产标签，用逗号分隔',value:a.tags??'',required:false},
+ ])
+ const name=result?.name.trim()
+ if(!name)return
+ await api('manage/assets/'+a.id,'PATCH',{name,tags:result!.tags})
+ await load()
+}
+
+const assetDiff=ref<InstanceType<typeof AssetDiff>>()
+function openDiff(asset:Asset){assetDiff.value?.open(asset,assets.value,doc.value!)}
+function applyMigration(scene:Scene){
+ const before=doc.value!
+ const changed=scene.nodes.filter((node,index)=>node.assetVersionId!==before.nodes[index]?.assetVersionId).length
+ doc.value=scene
+ saved.value=JSON.stringify(scene)
+ feedback(`已迁移 ${changed} 个对象，发布快照未改变`)
+}
+const password = ref('')
+const busy = ref(false),
+  checking = ref(true)
+const error = ref(''),
+  saved = ref(''),
+  link = ref('')
+const selected = ref(''),
+  selection = ref<string[]>([]),
+  tab = ref('属性'),
+  mode = ref<Mode>('translate')
+const result = ref<Reading & {diagnostics?:{httpStatus?:number,durationMs?:number,sample?:string,truncated?:boolean}}>()
+const current = computed(() => doc.value?.nodes.find((n) => n.id === selected.value))
+const binding = computed(() => doc.value?.bindings.find((b) => b.id === current.value?.bindingId))
+const dirty = computed(() => JSON.stringify(doc.value) !== saved.value)
+const axes = ['X', 'Y', 'Z']
+const icons = { translate: Move, rotate: Rotate3D, scale: Scaling, select: MousePointer2 }
+const canvas = ref<InstanceType<typeof Canvas>>()
+const collapsed = ref(false),
+  query = ref(''),
+  preview = ref(false)
+const guideVisible=ref(localStorage.getItem('studio:guide')!=='hidden')
+function toggleGuide(visible:boolean){
+ guideVisible.value=visible
+ localStorage.setItem('studio:guide',visible?'visible':'hidden')
+}
+const tools: Record<Mode, string> = { select: '选择', translate: '移动', rotate: '旋转', scale: '缩放' }
+const groups = { position: '位置 · m', rotationRadiansXYZ: '旋转 · °', scale: '缩放' }
+const paths = {
+  itemsPath: '集合路径',
+  deviceIdPath: '设备 ID 路径',
+  sourceTimestampPath: '时间路径（可空）',
+  fieldPath: '读数字段路径',
+}
+const uid = () => crypto.randomUUID()
+watch(selected, (value) => {
+  if(!selection.value.includes(value))selection.value=value?[value]:[]
+  const scene=doc.value
+  if(scene&&scene.nodes.some(n=>n.id===value))localStorage.setItem('studio:selected:'+scene.sceneId,value)
+  tab.value = '属性'
+  error.value = ''
+})
+watch(
+  binding,
+  () => {
+    result.value = undefined
+  },
+  { deep: true },
+)
+async function action(task: () => Promise<void>) {
+  if (busy.value) return
+  error.value = ''
+  busy.value = true
+  try {
+    await task()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '请求失败'
+  } finally {
+    busy.value = false
+  }
+}
+async function load(initial=false,id=doc.value?.sceneId??localStorage.getItem('studio:last')??''){
+ const path='manage/workspace'
+ let w:Workspace
+ try{w=await api(path+(id?'?scene='+encodeURIComponent(id):''))}
+ catch(e){
+ if(!initial||!id||(e as {status?:number}).status!==404)throw e
+ w=await api(path)
+ }
+ if(disposed)return
+ if(initial){
+  draftLoading++
+  try{
+   selectDocument(w.draft)
+   const generation=sceneGeneration
+   const recovered=await readDraft(w.draft.sceneId).catch(()=>undefined)
+   if(disposed||generation!==sceneGeneration)return
+   recovery.value=recovered
+   if(recovery.value && JSON.stringify(recovery.value)===JSON.stringify(w.draft))recovery.value=undefined
+  }finally{draftLoading--}
+ }
+ assets.value=w.assets
+ releases.value=w.releases
+ sources.value=w.sources
+ presets.value=w.presets
+ devices.value=w.devices
+ role.value=w.role
+ actor.value=w.actor
+ defaultSource.value=w.source??''
+ source.value=w.source??w.sources[0]?.id??''
+ scenes.value=w.scenes
+ versions.value=w.versions
+}
+function recover(){
+ if(!recovery.value)return
+ if(recovery.value.revision!==doc.value?.revision)autoState.value='版本冲突'
+ doc.value=recovery.value
+ restoreSelected(doc.value)
+ recovery.value=undefined
+}
+onMounted(async () => {
+  try {
+    await load(true)
+  } catch (e) {
+    if ((e as Error).message !== '访问已失效或没有权限') error.value = '服务不可用，请检查后重试'
+  } finally {
+    checking.value = false
+  }
+})
+async function login() {
+  await api('login', 'POST', { key: password.value })
+  password.value = ''
+  await load(true)
+}
+async function upload(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  await action(async () => {
+    if(file.size>12*1024*1024)throw Error('单个文件请控制在 12 MiB 以内')
+    await uploadFile(file)
+  })
+}
+async function uploadVersion(e:Event,a:Asset){
+ const input=e.target as HTMLInputElement
+ const file=input.files?.[0]
+ input.value=''
+ if(!file)return
+ await action(async()=>{
+  if(file.size>12*1024*1024)throw Error('单个文件请控制在 12 MiB 以内')
+  await uploadFile(file,'',a.id)
+ })
+}
+async function uploadFile(file:File,entryName='',rootId=''){
+ pendingRoot.value=rootId
+ const path=(rootId?'manage/assets/'+rootId+'/versions':'manage/assets')+'?name='+encodeURIComponent(file.name)+(entryName?'&entry='+encodeURIComponent(entryName):'')
+ const result=await api<{id?:string,candidates?:string[]}>(path,'POST',file)
+ if(result.candidates){
+  candidates.value=result.candidates
+  entry.value=result.candidates[0]??''
+  pendingFile.value=file
+  entryPicker.value?.showModal()
+ }else{
+  pendingFile.value=undefined
+  pendingRoot.value=''
+  entryPicker.value?.close()
+  await load()
+ }
+}
+function add(a: Asset) {
+  const id = uid()
+  doc.value!.nodes.push({
+    id,
+    assetVersionId: a.id,
+    name: a.name.replace(/\.(glb|zip)$/i,''),
+    bindingId: null,
+    position: [doc.value!.nodes.length * 2, 0, 0],
+    rotationRadiansXYZ: [0, 0, 0],
+    scale: [1, 1, 1],
+  })
+  selected.value = id
+}
+function unbind() {
+  if (!current.value || !doc.value) return
+  const id=current.value.bindingId
+  current.value.bindingId=null
+  if(!doc.value.nodes.some(n=>n.bindingId===id))doc.value.bindings=doc.value.bindings.filter(b=>b.id!==id)
+}
+const placing=ref(false), dragged=ref(''),sceneSettings=ref(false)
+const ordered=computed(()=>tree(doc.value?.nodes??[]).filter(n=>n.name.includes(query.value)))
+function pickNode(id:string,additive=false,range=false){
+ if(range&&selected.value){
+  const ids=ordered.value.map(n=>n.id)
+  const from=ids.indexOf(selected.value),to=ids.indexOf(id)
+  if(from>=0&&to>=0){
+   const values=ids.slice(Math.min(from,to),Math.max(from,to)+1)
+   selection.value=[...new Set(additive?[...selection.value,...values]:values)]
+  }
+ }else if(additive){
+  selection.value=selection.value.includes(id)?selection.value.filter(value=>value!==id):[...selection.value,id]
+ }else selection.value=[id]
+ selected.value=selection.value.at(-1)??''
+ sceneSettings.value=false
+}
+function applyLayout(changes:ReadonlyMap<string,Model['position']>){
+ for(const node of doc.value?.nodes??[]){
+  const position=changes.get(node.id)
+  if(position)node.position=position
+ }
+ feedback(`已更新 ${changes.size} 个对象的位置`)
+}
+async function saveBookmark(camera:Scene['defaultCamera']){
+ const result=await askPrompt('保存相机书签',[{key:'name',label:'书签名称',value:'巡检视角 ' + ((doc.value?.cameraBookmarks?.length??0)+1)}])
+ const name=result?.name.trim()
+ if(!name||!doc.value)return
+ if((doc.value.cameraBookmarks?.length??0)>=8){error.value='最多保存 8 个相机书签';return}
+ if(doc.value.cameraBookmarks?.some(bookmark=>bookmark.name===name)){error.value='书签名称不能重复';return}
+ ;(doc.value.cameraBookmarks??=[]).push({id:uid(),name,...camera})
+ feedback('已保存相机书签：'+name)
+}
+function deleteBookmark(id:string){
+ if(!doc.value)return
+ doc.value.cameraBookmarks=doc.value.cameraBookmarks?.filter(bookmark=>bookmark.id!==id)
+ if(!doc.value.cameraBookmarks?.length)delete doc.value.cameraBookmarks
+}
+const locked=computed(()=>!!current.value&&[current.value,...parents(current.value)].some(n=>n.locked))
+const hidden=computed(()=>!!current.value&&[current.value,...parents(current.value)].some(n=>n.hidden))
+function commitTransform(value:Partial<Model>){
+ const node=current.value
+ if(!node||locked.value||hidden.value)return
+ if(node.kind==='group'&&value.scale){
+  const scale=value.scale.find((v,i)=>v!==node.scale[i])??node.scale[0]
+  value.scale=[scale,scale,scale]
+ }
+ Object.assign(node,value)
+}
+function parents(n:Model){return ancestors(n,doc.value!.nodes)}
+function moveTo(n:Model,id:string|null){
+ if(n.locked||parents(n).some(p=>p.locked))return
+ try{Object.assign(n,reparent(n,id,doc.value!.nodes))}catch(e){error.value=(e as Error).message}
+}
+function drop(id:string|null){
+ const n=doc.value?.nodes.find(n=>n.id===dragged.value)
+ if(n && n.kind!=='hotspot')moveTo(n,id)
+ dragged.value=''
+}
+function newNode(kind:'group'|'hotspot',name:string,parentId:string|null,position:Model['position']){
+ const node:Model={id:uid(),kind,name,parentId,position,rotationRadiansXYZ:[0,0,0],scale:[1,1,1],assetVersionId:null,bindingId:null}
+ doc.value!.nodes.push(node)
+ selected.value=node.id
+ return node
+}
+function group(){
+ const n=current.value
+ const g=newNode('group','新分组',n?.kind==='group'?n.id:n?.parentId??null,[0,0,0])
+ if(n&&n.kind!=='group'&&n.kind!=='hotspot')moveTo(n,g.id)
+}
+function pin(id:string,point:Model['position']){
+ if(!placing.value)return
+ newNode('hotspot','新热点',id,point).inherit=true
+ placing.value=false
+}
+async function remove(){
+ if (!doc.value || !current.value || locked.value)return
+ const title=current.value.kind==='group'?'取消分组并保留对象位置？':'移除实例及相关热点？'
+ if(!await askConfirm(title,'确认移除',true))return
+ const item=current.value
+ const nodes=doc.value.nodes
+ const ids=new Set([item.id])
+ if(item.kind==='group'){
+ const children=nodes.filter(n=>n.parentId===item.id).map(n=>reparent(n,item.parentId??null,nodes))
+ for(const child of children)Object.assign(nodes.find(n=>n.id===child.id)!,child)
+ }else{
+ for(const n of nodes)if(n.parentId===item.id)ids.add(n.id)
+ }
+ doc.value.nodes=nodes.filter(n=>!ids.has(n.id))
+ const references=new Set(doc.value.nodes.map(n=>n.bindingId))
+ doc.value.bindings=doc.value.bindings.filter(b=>references.has(b.id))
+ selected.value=doc.value.nodes[0]?.id??''
+}
+function bind() {
+  const id = uid()
+  const testDefaults=!!defaultSource.value&&source.value===defaultSource.value
+  const config: Binding = {
+    id,
+    sourceVersion: source.value,
+    deviceInstanceId: uid(),
+    externalDeviceId: testDefaults?'A':'',
+    itemsPath: source.value?'/items':'',
+    deviceIdPath: source.value?'/id':'',
+    sourceTimestampPath: source.value?'/time':'',
+    fieldPath: testDefaults?'/metrics/temperature':'',
+    title: current.value!.name,
+    label: testDefaults?'温度':'读数',
+    valueType: 'number',
+    unit: testDefaults?'°C':'',
+    precision:testDefaults?1:undefined,
+    threshold: testDefaults?35:100,
+    maxAgeSeconds: 300,
+  }
+  doc.value!.bindings.push(config)
+  current.value!.bindingId = id
+}
+function change(key: keyof typeof groups, i: number, e: Event) {
+  const input = e.target as HTMLInputElement
+  const v = input.valueAsNumber
+  if (!Number.isFinite(v) || Math.abs(v) > 10000 || (key === 'scale' && v < 0.001)) {
+    error.value = '请输入有限数值，缩放至少 0.001，绝对值不超过 10000'
+    input.value = String(display(current.value!, key, i))
+    return
+  }
+  error.value = ''
+  if(key==='scale'&&current.value?.kind==='group'){current.value.scale=[v,v,v];return}
+  current.value![key][i] = key === 'rotationRadiansXYZ' ? (v * Math.PI) / 180 : v
+}
+function display(n: Model, key: keyof typeof groups, i: number) {
+  return +(n[key][i] * (key === 'rotationRadiansXYZ' ? 180 / Math.PI : 1)).toFixed(5)
+}
+async function save(){
+ clearTimeout(autosave)
+ const scene=doc.value!
+ const sceneId=scene.sceneId,generation=sceneGeneration,edited=editGeneration
+ const active=()=>!disposed&&doc.value?.sceneId===sceneId&&generation===sceneGeneration
+ savingScenes.add(sceneId)
+ autoState.value='保存中…'
+ try{
+ const stored=await api<Scene>('manage/draft','PUT',scene,{'If-Match':'"'+scene.revision+'"'})
+ if(!active())return
+ const current=doc.value!
+ current.revision=stored.revision
+ saved.value=JSON.stringify(stored)
+ retryDelay=1500
+ autoState.value=''
+ if(dirty.value){
+  await saveDraft(JSON.parse(JSON.stringify(current))).catch(()=>{})
+  if(!active())return
+  scheduleSave()
+ }else{
+  const clearing=editGeneration
+  await clearDraft(sceneId).catch(()=>{})
+  if(!active()||clearing!==editGeneration||dirty.value)return
+  recovery.value=undefined
+ }
+ }catch(e){
+ if(!active())return
+ if(edited!==editGeneration){autoState.value='';return}
+ const conflict=(e as {status?:number}).status===409
+ autoState.value=conflict?'版本冲突':navigator.onLine?'保存失败':'离线草稿'
+ if(!conflict){
+  scheduleSave(retryDelay)
+  retryDelay=Math.min(30000,retryDelay*2)
+ }
+ throw e
+ }finally{savingScenes.delete(sceneId)}
+}
+function saveIfNeeded(){return dirty.value?save():Promise.resolve()}
+function scheduleSave(delay=1500){
+ clearTimeout(autosave)
+ if(disposed||!doc.value||autoState.value==='版本冲突'||!dirty.value)return
+ const generation=sceneGeneration,sceneId=doc.value.sceneId
+ autosave=window.setTimeout(()=>{
+  if(disposed||generation!==sceneGeneration||doc.value?.sceneId!==sceneId)return
+  if(busy.value){scheduleSave(delay||1500);return}
+  if(doc.value&&dirty.value)void action(save)
+ },delay)
+}
+function online(){
+ retryDelay=1500
+ if(dirty.value&&autoState.value!=='版本冲突')scheduleSave(0)
+}
+
+async function publish() {
+  if (dirty.value) await save()
+  if (dirty.value) throw Error('场景已变化，请再次保存')
+  const r = await api<{ id: string; token: string }>('manage/publish', 'POST', {
+    revision: doc.value!.revision,scene:doc.value!.sceneId,days:releaseDays.value,
+  })
+  link.value = location.origin + '/?view=' + r.id + '#' + r.token
+  await load()
+}
+async function confirmDelete(id: string) {
+  if (await askConfirm('删除模型文件？','确认删除',true))
+    await action(async () => {
+      await api('manage/assets/' + id, 'DELETE')
+      await load()
+    })
+}
+async function revoke(id: string) {
+  if (!await askConfirm('撤销此发布？','确认撤销',true,'已打开的连接也会断开。')) return
+  await api('manage/releases/' + id, 'DELETE')
+  if (link.value.includes(id)) link.value = ''
+  await load()
+}
+async function testBinding() {
+  const before = JSON.stringify(binding.value)
+  const reading = await api<Reading>('manage/test', 'POST', binding.value)
+  if (JSON.stringify(binding.value) === before) result.value = reading
+}
+const history = ref<string[]>([]),
+  future = ref<string[]>([])
+const tip = ref('')
+let last = '',
+  tipTimer = 0
+function feedback(text: string) {
+  tip.value = text
+  clearTimeout(tipTimer)
+  tipTimer = window.setTimeout(() => (tip.value = ''), 1800)
+}
+const content = computed(() => (doc.value ? JSON.stringify({ ...doc.value, revision: 0 }) : ''))
+watch(content, (value) => {
+  editGeneration++
+  if (last && value !== last) {
+    history.value.push(last)
+    if (history.value.length > 100) history.value.shift()
+    future.value = []
+  }
+  last = value
+  const scene=doc.value
+  if(scene&&(dirty.value||savingScenes.has(scene.sceneId))){
+   void saveDraft(JSON.parse(JSON.stringify(scene))).catch(()=>{if(!autoState.value)autoState.value='本地备份不可用'})
+   if(dirty.value)scheduleSave()
+   return
+  }
+  if(scene&&!dirty.value&&!draftLoading&&!recovery.value)void clearDraft(scene.sceneId).catch(()=>{})
+})
+function undo(redo = false) {
+  if (!doc.value || preview.value) return
+  const item = (redo ? future : history).value.pop()
+  if (!item) return
+  ;(redo ? history : future).value.push(content.value)
+  last = item
+  doc.value = { ...JSON.parse(item), revision: doc.value.revision }
+  if (!current.value) selected.value = doc.value!.nodes[0]?.id ?? ''
+  feedback(redo ? '已重做' : '已撤销')
+}
+function duplicate() {
+  if (!current.value || locked.value) return
+  const n=current.value
+  const set=[n,...doc.value!.nodes.filter(child=>parents(child).includes(n))]
+  const ids=new Map(set.map(item=>[item.id,uid()]))
+  for(const item of set){
+   const copy:Model=JSON.parse(JSON.stringify(item))
+   copy.id=ids.get(item.id)!
+   copy.bindingId=null
+   copy.inherit=false
+   if(copy.parentId&&ids.has(copy.parentId))copy.parentId=ids.get(copy.parentId)!
+   if(item===n){copy.name=(copy.name+' 副本').slice(0,80);copy.position[0]+=1}
+   doc.value!.nodes.push(copy)
+  }
+  selected.value=ids.get(n.id)!
+}
+function keys(e: KeyboardEvent) {
+  if (!doc.value || document.querySelector('dialog[open]')) return
+  if (e.key === 'Escape') {
+    if(document.fullscreenElement||document.querySelector('.dcim-shell.is-immersive'))return
+    placing.value=false
+    if(preview.value)void action(togglePreview)
+    mode.value = 'select'
+    return
+  }
+  if (preview.value) return
+  if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+    e.preventDefault()
+    action(save)
+    return
+  }
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
+  if (e.ctrlKey || e.metaKey) {
+    if (['d', 'z', 'y'].includes(e.key)) {
+      e.preventDefault()
+      if (e.key === 'd') duplicate()
+      else undo(e.key === 'y' || e.shiftKey)
+    }
+    return
+  }
+  if (e.key === 'Delete') remove()
+  if (e.key === 'f') canvas.value?.focus()
+  const hotkey = ({ w: 'translate', e: 'rotate', r: 'scale' } as const)[e.key as 'w' | 'e' | 'r']
+  if (hotkey) mode.value = hotkey
+}
+function leave(e: BeforeUnloadEvent) {
+  if (doc.value && dirty.value) e.preventDefault()
+}
+window.addEventListener('keydown', keys)
+window.addEventListener('beforeunload', leave)
+window.addEventListener('online', online)
+onBeforeUnmount(() => {
+ disposed=true
+ sceneGeneration++
+ clearTimeout(autosave)
+ clearTimeout(tipTimer)
+  window.removeEventListener('keydown', keys)
+  window.removeEventListener('beforeunload', leave)
+  window.removeEventListener('online', online)
+})
+</script>
+<template>
+  <div v-if="!doc" class="welcome">
+    <form @submit.prevent="action(login)" v-if="!checking">
+      <small>SCENE STUDIO</small>
+      <h1>空间工坊</h1>
+      <p>搭建三维场景，发布只读监测视图</p>
+      <label
+        >工作区密钥<input
+          type="password"
+          autocomplete="current-password"
+          v-model="password"
+          required
+      /></label>
+      <button class="primary" :disabled="busy">进入工作区</button>
+      <p role="alert" v-if="error">{{ error }}</p>
+      <a href="/legacy-room/">打开原机房验证台 · 模拟数据 ↗</a>
+    </form>
+    <p v-else>正在检查工作区…</p>
+  </div>
+  <template v-else>
+    <header>
+      <strong><Boxes />空间工坊</strong><i />
+      <button class="icon" title="收起或展开资源面板" @click="collapsed = !collapsed">
+        <PanelLeft />
+      </button>
+      <button v-if="!preview" title="场景管理" @click="projects?.showModal()"><ChevronDown/></button>
+      <input class="title" aria-label="场景名" v-model="doc.name" :readonly="preview" maxlength="80" />
+      <small role="status"
+        ><Cloud />{{ autoState || (busy ? '处理中…' : dirty ? '尚未保存' : '已保存 · r' + doc.revision) }}</small
+      >
+      <span class="workspace-role" :title="actor">{{ isOwner ? 'OWNER' : 'EDITOR' }}</span>
+      <span class="grow" />
+      <template v-if="!preview"
+        ><button title="撤销 Ctrl Z" :disabled="!history.length" @click="undo()"><Undo2 /></button
+        ><button title="重做 Ctrl Y" :disabled="!future.length" @click="undo(true)"><Redo2 /></button
+        ><i /> <button @click="action(save)" :disabled="busy"><Save />保存</button></template
+      >
+      <button class="outline" :disabled="busy" @click="action(togglePreview)">
+        <Play />{{ preview ? '退出预览' : '预览' }}
+      </button>
+      <button v-if="!preview&&!guideVisible" class="outline" title="项目交付指引" @click="toggleGuide(true)"><CircleCheck/>项目交付指引</button>
+      <button v-if="!preview&&isOwner" class="icon" title="审计日志" aria-label="审计日志" @click="action(openAudit)"><ScrollText /></button>
+      <button v-if="!preview&&isOwner" class="icon" title="发布设置" aria-label="发布设置" @click="publishDialog?.showModal()"><Settings2 /></button>
+      <button v-if="!preview&&isOwner" class="primary" @click="action(publish)" :disabled="busy || !doc.nodes.length">
+        <Upload />发布只读版
+      </button>
+    </header>
+    <ConfirmDialog ref="confirmDialog" />
+    <PromptDialog ref="promptDialog" />
+    <AssetDiff ref="assetDiff" @migrate="applyMigration" />
+    <dialog ref="projects" class="app-dialog project-dialog" aria-labelledby="projects-title"><h2 id="projects-title">场景管理</h2>
+      <div class="row"><button @click="action(()=>newScene())"><Plus/>新场景</button><button @click="action(()=>newScene(doc!.sceneId))"><Copy/>复制当前</button></div>
+      <div v-for="s in scenes" :key="s.id" class="row">
+        <button :disabled="s.archived||s.deleted" @click="action(()=>switchScene(s.id))">{{s.name}}</button>
+        <span v-if="s.deleted">已删除</span><span v-else-if="s.archived">已归档</span><span class="grow"/>
+        <button v-if="s.deleted" :disabled="busy" @click="action(()=>restoreDeletedScene(s.id))">恢复删除</button>
+        <template v-else><button :disabled="busy" @click="action(()=>toggleArchive(s.id,!s.archived))">{{s.archived?'恢复':'归档'}}</button><button :disabled="busy" @click="action(()=>softDeleteScene(s.id))">软删除</button></template>
+      </div>
+      <div class="row"><button @click="action(()=>template('room'))">使用机房模板</button><button @click="action(()=>template('pump'))">使用泵站模板</button></div>
+      <h3>项目包</h3><a :href="'/api/manage/projects/'+doc.sceneId" download>导出已保存版本</a>
+      <label>导入项目包<input aria-label="导入项目包" type="file" accept=".zip" @change="projectImport"/></label>
+      <small>版本迁移仅注册 Scene v1，无旧版来源；更高版本请升级平台。</small>
+      <button @click="projects?.close()">关闭</button>
+    </dialog>
+    <dialog ref="sourceDialog" class="app-dialog" aria-labelledby="source-title"><h2 id="source-title">数据源</h2>
+      <label>名称<input maxlength="80" v-model.trim="sourceForm.label"/></label>
+      <label>协议<select aria-label="协议" v-model="sourceForm.protocol"><option value="rest">REST 轮询</option><option value="mqtt">MQTT 只读订阅</option><option value="sse">上游 SSE</option><option value="ws">上游 WebSocket</option></select></label>
+      <label>已批准资源<input v-model.trim="sourceForm.endpoint" :placeholder="sourceForm.protocol==='mqtt'?'mqtt://127.0.0.1:1883/devices/{deviceId}/telemetry':'https://service.example/devices'"/></label>
+      <label>模式<select v-model="sourceForm.mode"><option value="collection">集合</option><option value="device" :disabled="!['rest','mqtt'].includes(sourceForm.protocol)">单设备 / MQTT 主题设备</option></select></label>
+      <small v-if="sourceForm.protocol==='mqtt'">主题中的 {deviceId} 段映射外部设备 ID；Broker 只读用户名由部署白名单指定。</small>
+      <label v-if="sourceForm.protocol==='rest'">轮询间隔（毫秒）<input type="number" min="2000" max="60000" step="100" v-model.number="sourceForm.period"/></label>
+      <p v-else>服务端单连接只读接收 · 每设备最多 5 次/秒合并 · 浏览器统一使用发布 SSE。</p>
+      <label class="row"><input type="checkbox" v-model="sourceForm.required"/>需要上游凭据</label>
+      <button :disabled="busy" @click="action(addSource)">登记来源</button>
+      <label>已登记来源<select v-model="selectedSource"><option value="">选择来源</option><option v-for="s in sources" :key="s.id" :value="s.id">{{s.label}} · {{s.protocol.toUpperCase()}} · {{s.hasSecret?'凭据已存':s.requires_secret?'待配置凭证':'无需凭据'}}</option></select></label>
+      <label>上游凭据<input type="password" autocomplete="off" v-model="secret"/></label>
+      <button :disabled="busy||!selectedSource||!secret" @click="action(setSecret)">更新凭据</button>
+      <p v-if="error" role="alert">{{error}}</p>
+      <button @click="secret='';sourceDialog?.close()">关闭</button>
+    </dialog>
+    <dialog ref="publishDialog" class="app-dialog" aria-labelledby="publish-title">
+      <h2 id="publish-title">发布配置</h2>
+      <p>发布会固定当前场景、模型版本和公开展示字段。后续修改草稿不会影响已发布页面。</p>
+      <dl class="publish-check"><dt>场景对象</dt><dd>{{doc.nodes.length}} 个</dd><dt>已配置绑定</dt><dd>{{doc.bindings.length}} 个</dd><dt>访问范围</dt><dd>仅当前只读版本</dd></dl>
+      <label>分享有效期（天）<input type="number" min="1" max="30" v-model.number="releaseDays"/></label>
+      <p v-if="doc.bindings.some(b=>b.sourceVersion===defaultSource)" class="publish-test">当前包含本机测试来源，发布页会持续标记“测试环境 · 测试数据”。</p>
+      <div class="dialog-actions"><button @click="publishDialog?.close()">取消</button><button class="primary" :disabled="busy||!doc.nodes.length" @click="publishDialog?.close();action(publish)"><Upload/>确认发布</button></div>
+    </dialog>
+    <dialog ref="auditDialog" class="app-dialog audit-dialog" aria-labelledby="audit-title">
+      <h2 id="audit-title">审计日志</h2>
+      <p>仅 Owner 可见最近 50 条。角色、目标与 IP 均以摘要或部署 ID 展示，不记录令牌、密钥或原始 IP。</p>
+      <label>日志范围<select aria-label="日志范围" v-model="auditRelease"><option value="">管理审计</option><option v-for="release in releases" :key="release.id" :value="release.id">发布 {{release.id.slice(0,8)}} · 访问日志</option></select></label>
+      <div class="audit-table-wrapper" tabindex="0" role="region" aria-labelledby="audit-caption">
+        <table>
+          <caption id="audit-caption">最近 50 条审计事件</caption>
+          <thead><tr><th scope="col">事件</th><th scope="col">结果</th><th scope="col">主体</th><th scope="col">时间</th><th scope="col">目标摘要</th><th scope="col">IP 摘要</th></tr></thead>
+          <tbody>
+            <tr v-for="entry in auditEntries" :key="entry.createdAt+entry.event+entry.targetDigest+entry.actor">
+              <th scope="row">{{entry.event}}</th><td>{{entry.result}}</td><td>{{entry.actor}}</td><td>{{new Date(entry.createdAt).toLocaleString('zh-CN',{hour12:false})}}</td><td :title="entry.targetDigest">{{entry.targetDigest.slice(0,12)}}…</td><td :title="entry.ipDigest">{{entry.ipDigest?entry.ipDigest.slice(0,12)+'…':'—'}}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-if="!auditEntries.length" class="empty">此范围暂无访问事件。</p>
+      <div class="dialog-actions"><button @click="auditDialog?.close()">关闭</button></div>
+    </dialog>
+    <dialog ref="entryPicker" class="app-dialog" aria-labelledby="entry-title"><h2 id="entry-title">选择 glTF 入口</h2><select v-model="entry"><option v-for="name in candidates" :key="name">{{name}}</option></select>
+      <button @click="pendingFile&&action(()=>uploadFile(pendingFile!,entry,pendingRoot))">确认导入</button><button @click="entryPicker?.close()">取消</button></dialog>
+    <div v-if="recovery" class="notice">此浏览器保存了未提交草稿。<button @click="recover">恢复草稿</button><button @click="clearDraft(recovery!.sceneId);recovery=undefined">丢弃</button></div>
+    <div v-if="autoState==='版本冲突'" class="notice"><button @click="action(async()=>{compare=(await api<Workspace>('manage/workspace?scene='+doc!.sceneId)).draft})">比较服务器版本</button><button @click="action(()=>newScene(doc!.sceneId))">保留为新副本</button></div>
+    <div v-if="compare" class="notice">服务器 {{compare.name}} · r{{compare.revision}} · {{compare.nodes.map(n=>n.name).join('、')}}<button @click="selectDocument(compare);compare=undefined">使用服务器版本</button><button @click="compare=undefined">关闭</button></div>
+    <div class="toast" v-if="tip" role="status"><CircleCheck /><span>{{ tip }}</span><button aria-label="关闭反馈" title="关闭反馈" @click="tip = ''"><X /></button></div>
+    <div class="narrow">窄屏建议使用查看模式，精细编辑请切换至桌面。</div>
+    <div class="notice" v-if="error" role="alert">
+      {{ error }} <button @click="error = ''">关闭</button>
+    </div>
+    <div class="notice share" v-if="link">
+      分享链接仅此时可复制 · 有效期 {{releaseDays}} 天
+      <input
+        readonly
+        aria-label="分享链接"
+        :value="link"
+        @focus="($event.target as HTMLInputElement).select()"
+      />
+      <a :href="link" target="_blank" rel="noopener">打开看板 ↗</a
+      ><button @click="link = ''">关闭</button>
+    </div>
+    <Viewer v-if="preview&&previewId" :key="previewId" :id="previewId" preview/>
+    <main v-else :class="{collapsed}">
+      <aside v-show="!collapsed && !preview" class="left">
+        <section class="library-panel" aria-label="模型库">
+        <h2>
+          <Boxes />模型库<small>{{ assets.length }}</small
+          ><span class="grow" />
+          <label class="upload" title="上传 GLB 或自包含 glTF ZIP，最大 12 MiB"
+            ><Plus />导入模型<input
+              aria-label="导入模型"
+              type="file"
+              accept=".glb,.zip"
+              :disabled="busy"
+              @change="upload"
+          /></label>
+        </h2>
+        <div class="library">
+          <article v-for="a of assets" :key="a.id">
+            <button class="tile" aria-label="加入场景" :title="'加入场景 · ' + a.name" @click="add(a)">
+              <Thumbnail :id="a.id" /><Plus />
+            </button>
+            <details>
+              <summary :title="a.name">{{ a.name }}</summary>
+              <p>
+                {{ (a.bytes / 1024).toFixed(1) }} KiB · {{ a.triangles }} 面 ·
+                {{a.meshes}} 网格<br/>{{a.size.map(v=>v.toFixed(2)).join(' × ')}} m<br/>
+                {{a.materials}} 材质 · {{a.textures??0}} 纹理 · 最大 {{a.maxTexture??0}} px · {{a.animations??0}} 动画<br/>
+                包围盒 {{a.bounds?.map(v=>v.toFixed(2)).join(' / ')||'旧版记录'}}<br/>
+                {{a.references??0}} 个引用场景 · {{a.uploaded_at?new Date(a.uploaded_at).toLocaleDateString():'旧版记录'}} {{a.tags}}<br/>
+                版本 v{{a.version??1}} · 资产根 {{(a.asset_root_id??a.id).slice(0,8)}}…
+              </p>
+              <small :title="a.original_hash??a.hash">SHA-256 {{(a.original_hash??a.hash).slice(0,12)}}…</small>
+              <label class="upload">上传新版本 · {{a.name}}<input name="assetVersion" :aria-label="'上传新版本 · '+a.name" type="file" accept=".glb,.zip" :disabled="busy" @change="uploadVersion($event,a)"/></label>
+              <button @click="confirmDelete(a.id)" :disabled="busy"><Trash2 />删除</button>
+              <button @click="action(()=>editAsset(a))">名称和标签</button>
+              <a v-if="a.original_hash" :href="'/api/manage/assets/'+a.id+'/original'">原始 ZIP</a>
+              <button v-if="assets.filter(version=>(version.asset_root_id??version.id)===(a.asset_root_id??a.id)).length>1" @click="openDiff(a)">版本差异</button>
+            </details>
+          </article>
+        </div>
+        <div v-if="!assets.length" class="empty empty-state"><Upload /><strong>模型库为空</strong><p>导入 GLB 或 glTF ZIP，单个文件最大 12 MiB。</p></div>
+        </section>
+        <section class="tree-panel" aria-label="场景树">
+        <h2>
+          <Layers />场景树 <small>{{ doc.nodes.length }}</small><span class="grow"/>
+          <button title="新建分组" @click="group"><Folder/></button><button title="添加热点" :aria-pressed="placing" @click="placing=!placing"><MapPin/></button><button title="场景环境" @click="sceneSettings=!sceneSettings"><Settings2/></button>
+        </h2>
+        <label class="search"><Search /><input placeholder="搜索对象" aria-label="搜索对象" v-model="query" /></label>
+        <div class="tree-list">
+<div v-if="dragged" @dragover.prevent @drop.prevent="drop(null)" class="drop-target">移至场景根级</div>
+<div v-for="n in ordered" :key="n.id" class="tree-row" :style="{paddingLeft:parents(n).length*9+'px'}"
+ draggable="true" @dragstart="dragged=n.id;$event.dataTransfer?.setData('text/plain',n.id)" @dragend="dragged=''" @dragover="n.kind==='group'&&$event.preventDefault()" @drop.prevent="n.kind==='group'&&drop(n.id)">
+ <button class="node" :aria-pressed="selection.includes(n.id)" @click="pickNode(n.id,$event.ctrlKey||$event.metaKey,$event.shiftKey)"><component :is="n.kind==='group'?Folder:n.kind==='hotspot'?MapPin:Box"/>{{n.name}}</button>
+ <button :title="n.hidden?'显示':'隐藏'" @click="n.hidden=!n.hidden"><component :is="n.hidden?EyeOff:Eye"/></button>
+ <button :title="n.locked?'解锁':'锁定'" @click="n.locked=!n.locked"><component :is="n.locked?Lock:Unlock"/></button>
+</div>
+        <p class="empty" v-if="!doc.nodes.length">从模型库选择缩略图，加入第一个场景对象。</p>
+        <p class="empty" v-else-if="query && !ordered.length">没有匹配“{{ query }}”的对象</p>
+        </div>
+        </section>
+        <div class="left-footer">
+        <a class="legacy" href="/legacy-room/" target="_blank" rel="noopener">原机房示例 ↗</a>
+        <details><summary>场景版本</summary><button @click="action(snapshot)">保存命名版本</button>
+          <div v-for="v in versions" :key="v.id" class="row">{{v.name}}<button @click="action(()=>restoreVersion(v.id))">恢复</button></div>
+        </details>
+        <details v-if="isOwner"><summary>发布设置</summary><p>有效期默认 1 天，可设为 1–30 天。发布快照与后续草稿隔离。</p><button @click="publishDialog?.showModal()">打开发布配置</button></details>
+        <details v-if="isOwner&&releases.length">
+          <summary>发布记录</summary>
+          <div v-for="r of releases" :key="r.id" class="row">
+            <small>{{ r.id.slice(0, 8) }}</small> <span v-if="r.revoked">已撤销</span
+            ><span v-else-if="r.expires < Date.now()">已过期</span
+            ><button v-else @click="action(() => revoke(r.id))">撤销</button>
+          </div>
+        </details>
+        </div>
+      </aside>
+      <Canvas
+        ref="canvas"
+        :key="doc.sceneId"
+        :nodes="doc.nodes" :locked="locked||hidden" :placing="placing" :environment="doc.environment" @surface="pin"
+        :selected="selected"
+        :selection="selection"
+        :camera="doc.defaultCamera"
+        :bookmarks="doc.cameraBookmarks"
+        prefix="/api/manage/assets/"
+        :mode="preview ? undefined : mode"
+        @pick="pickNode"
+        @move="commitTransform"
+        @layout="applyLayout"
+        @camera="Object.assign(doc.defaultCamera, $event)"
+        @bookmark-save="saveBookmark"
+        @bookmark-delete="deleteBookmark"
+        @notice="feedback"
+      >
+        <template v-if="!preview"
+          ><button
+            v-for="(label, k) of tools"
+            :title="label"
+            :aria-label="label"
+            :key="k"
+            @click="mode = k"
+            :aria-pressed="mode === k"
+          >
+            <component :is="icons[k]" /></button
+        ></template>
+      </Canvas>
+      <aside class="right" v-if="!preview">
+        <section v-if="guideVisible" class="onboarding" aria-labelledby="guide-title">
+          <div class="guide-heading"><div><small>PROJECT DELIVERY</small><h2 id="guide-title">完成第一个项目</h2></div><button class="icon" title="收起指引" aria-label="收起指引" @click="toggleGuide(false)"><X/></button></div>
+          <nav aria-label="项目交付步骤">
+            <ol class="guide-steps">
+              <li :data-state="doc.nodes.length?'done':'current'"><span>01</span><div><strong>准备场景</strong><p>选择真实 GLB 模板，或导入自己的模型。</p></div></li>
+              <li :data-state="doc.bindings.length?'done':doc.nodes.length?'current':'pending'"><span>02</span><div><strong>绑定真实数据</strong><p>选择对象，确认设备 ID、字段路径与阈值。</p></div></li>
+              <li :data-state="doc.bindings.length?'current':'pending'"><span>03</span><div><strong>{{isOwner?'预览并发布':'预览并检查'}}</strong><p>{{isOwner?'检查大屏和异常状态，生成独立只读链接。':'检查大屏和异常状态，由 Owner 生成只读链接。'}}</p></div></li>
+            </ol>
+          </nav>
+          <div v-if="!doc.nodes.length" class="template-actions">
+            <strong>从模板开始，或导入自己的 GLB</strong>
+            <p>模板提供可编辑的真实模型和合理布局，不包含虚构读数。</p>
+            <button class="outline" :disabled="busy" aria-label="从机房模板开始" @click="action(()=>template('room'))"><Box/>使用机房模板</button>
+            <button class="outline" :disabled="busy" aria-label="从泵站模板开始" @click="action(()=>template('pump'))"><Box/>使用泵站模板</button>
+            <small>已有模型？使用左侧“导入模型”，再点击缩略图加入场景。</small>
+          </div>
+          <button v-else-if="doc.nodes.some(n=>n.kind!=='group'&&!n.bindingId)" class="primary guide-action" @click="configureFirst"><Database/>配置首台设备</button>
+          <div v-else class="guide-complete"><button class="outline" @click="action(togglePreview)"><Play/>预览大屏</button><button v-if="isOwner" class="primary" @click="publishDialog?.showModal()"><Upload/>发布配置</button></div>
+          <details class="guide-help"><summary>操作提示与快捷键</summary><p>W / E / R 切换工具，F 聚焦，Ctrl / ⌘ + S 保存。所有字段修改后会自动保存。</p></details>
+        </section>
+        <template v-if="sceneSettings"><h2>场景环境</h2><template v-if="doc.environment">
+<label>背景色<input type="color" v-model="doc.environment.background"/></label>
+<label>显示网格 <input type="checkbox" v-model="doc.environment.grid"/></label>
+<label>主光强度<input type="range" min="0" max="5" step="0.1" v-model.number="doc.environment.light"/></label>
+</template><button v-else @click="doc.environment={grid:true,background:'#e9edf3',light:2.1}">编辑环境</button></template>
+        <template v-else-if="current">
+          <h2>
+            <Box />{{ current.name }}<span class="grow" /><button title="复制 Ctrl D" @click="duplicate">
+              <Copy /></button
+            ><button title="移除实例" @click="remove"><Trash2 /></button>
+          </h2>
+          <div class="tabs">
+            <button
+              v-for="t in ['属性', '数据绑定', '详情']"
+              :key="t"
+              :aria-pressed="tab === t"
+              @click="tab = t"
+            >
+              {{ t }}
+            </button>
+          </div>
+          <template v-if="tab === '属性'">
+            <label>实例名称<input v-model="current.name" maxlength="80" :disabled="locked"/></label>
+<label v-if="current.kind==='hotspot'">热点图标<select v-model="current.icon"><option value="dot">圆点</option><option value="diamond">菱形</option></select></label>
+<label v-if="current.kind!=='hotspot' && doc.nodes.some(n=>n.kind==='group')">所属分组<select :value="current.parentId??''" :disabled="locked" @change="moveTo(current,($event.target as HTMLSelectElement).value||null)">
+<option value="">场景根级</option><option v-for="g in doc.nodes.filter(n=>n.kind==='group'&&n!==current&&!parents(n).includes(current!))" :key="g.id" :value="g.id">{{g.name}}</option></select></label>
+            <h3 class="section"><SlidersHorizontal />变换</h3>
+            <section v-for="(label, k) in groups" :key="k">
+              <h3>{{ label }}</h3>
+              <div class="row">
+                <label v-for="(axis, i) of axes" :key="i"
+                  >{{ axis }}
+                  <input
+                    type="number"
+                    step="any"
+                    :aria-label="label + axis" :disabled="locked||(current.kind==='group'&&k==='scale'&&i>0)"
+                    :value="display(current, k, i)"
+                    @change="change(k, i, $event)"
+                /></label>
+              </div>
+            </section>
+            <h3 class="section"><Database />设备关联</h3>
+            <button class="outline" @click="tab = '数据绑定'">
+              {{ binding?.externalDeviceId || '绑定设备' }}
+            </button>
+          </template>
+          <template v-else>
+            <label v-if="current.kind==='hotspot'">继承模型设备 <input type="checkbox" v-model="current.inherit"/></label>
+              <h3>{{ tab === '详情' ? '详情卡片' : bindingProtocol === 'rest' ? 'REST 数据绑定' : '实时数据绑定' }}</h3>
+            <button v-if="isOwner" @click="sourceDialog?.showModal()">管理数据源</button>
+            <label v-if="presets.length">复用设备档案<select :value="-1" @change="reuse(Number(($event.target as HTMLSelectElement).value))"><option :value="-1">选择档案</option><option v-for="(p,i) in presets" :key="i" :value="i">{{p.name}}</option></select></label>
+            <template v-if="devices.length"><label for="device-catalog">从设备目录绑定</label><select id="device-catalog" :value="binding?.deviceInstanceId??''" @change="reuseDevice(($event.target as HTMLSelectElement).value)"><option value="">选择设备实例</option><option v-for="device in devices" :key="device.id" :value="device.id">{{device.displayAlias}}</option></select></template>
+            <p v-if="!source&&!binding">请先登记已批准来源。</p>
+            <button v-else-if="!binding" @click="bind">绑定设备</button>
+            <template v-else-if="binding">
+              <template v-if="tab === '数据绑定'"
+                ><label
+                  >外部设备 ID<input v-model.trim="binding.externalDeviceId" placeholder="例如 A"
+                /></label>
+                <label>数据源<select v-model="binding.sourceVersion"><option :value="null">待配置凭证</option><option v-for="s in sources" :key="s.id" :value="s.id">{{s.label}}</option></select></label>
+              <p>使用 JSON Pointer，集合留空表示根数组。其余路径相对于单条记录。</p>
+                <label v-for="(label, k) of paths" :key="k" v-show="k!=='itemsPath'||bindingMode!=='device'"
+                  >{{ label }}<input v-model.trim="binding[k]" placeholder="/…"
+                /></label>
+              </template>
+              <h3 v-if="tab === '数据绑定'">只读详情</h3>
+              <label>卡片标题<input v-model="binding.title" /></label>
+              <div class="row">
+                <label>字段标签<input v-model="binding.label" /></label
+                ><label>单位<input v-model="binding.unit" /></label>
+              </div>
+              <div class="row">
+                <label
+                  >字段类型<select v-model="binding.valueType">
+                    <option value="number">数值</option>
+                    <option value="boolean">布尔</option>
+                    <option value="string">文本</option>
+                  </select></label
+                >
+                <label v-if="binding.valueType === 'number'"
+                  >越限 ≥<input type="number" step="any" v-model.number="binding.threshold"
+                /></label>
+              </div>
+              <details><summary>详情布局与状态规则</summary>
+                <label>说明<input v-model.trim="binding.note" maxlength="80" @change="!binding.note&&delete binding.note"/></label>
+                <label>数值小数位<input type="number" min="0" max="8" :value="binding.precision" @change="binding.precision=($event.target as HTMLInputElement).valueAsNumber||0"/></label>
+                <button v-if="(binding.links?.length??0)<8" @click="(binding.links??=[]).push({label:'相关链接',url:'https://'})">添加链接</button>
+                <fieldset v-for="(link,i) in binding.links" :key="i">
+                 <label>链接文字<input v-model="link.label" maxlength="80"/></label><label>链接 URL<input type="url" v-model.trim="link.url" maxlength="300"/></label>
+                 <button @click="binding.links?.splice(i,1)">移除链接</button>
+                </fieldset>
+                <button v-if="(binding.fields?.length??0)<12" @click="(binding.fields??=[]).push({label:'补充字段',unit:'',valueType:'number',fieldPath:''})">添加字段</button>
+                <fieldset v-for="(field,i) in binding.fields" :key="i">
+                 <label>显示名<input v-model="field.label"/></label><label>JSON Pointer<input v-model="field.fieldPath"/></label>
+                 <label>单位<input v-model="field.unit"/></label>
+                 <label>类型<select v-model="field.valueType"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option></select></label>
+                 <button @click="binding.fields?.splice(i,1)">移除字段</button>
+                </fieldset>
+                <button v-if="(binding.rules?.length??0)<8" @click="(binding.rules??=[]).push({op:'gte',operand:0,status:'warning'})">添加优先规则</button>
+                <fieldset v-for="(rule,i) in binding.rules" :key="i">
+                 <label>比较<select v-model="rule.op"><option value="eq">等于</option><option value="gt">大于</option><option value="gte">大于等于</option><option value="lt">小于</option><option value="lte">小于等于</option></select></label>
+                 <label>比较值<input :type="binding.valueType==='number'?'number':'text'" :value="rule.operand" @change="rule.operand=binding.valueType==='number'?Number(($event.target as HTMLInputElement).value):binding.valueType==='boolean'?($event.target as HTMLInputElement).value==='true':($event.target as HTMLInputElement).value"/></label>
+                 <label>状态<select v-model="rule.status"><option value="warning">告警</option><option value="critical">越限</option></select></label>
+                 <button @click="binding.rules?.splice(i,1)">移除规则</button>
+                </fieldset>
+              </details>
+              <label
+                >有效期（秒）<input type="number" min="2" v-model.number="binding.maxAgeSeconds"
+              /></label>
+              <div class="row">
+                <button class="primary" :disabled="busy" @click="action(testBinding)">测试映射</button
+                ><button @click="unbind">解除绑定</button><button @click="action(presetSave)">保存为档案</button>
+              </div>
+              <output v-if="result"
+                >{{ labels[result.quality] }} · {{ result.value ?? '—' }} {{ binding.unit }}
+                {{ result.reason }} <span v-if="result.diagnostics?.httpStatus">HTTP {{result.diagnostics.httpStatus}} · {{result.diagnostics.durationMs}} ms</span></output
+              >
+              <pre v-if="result?.diagnostics?.sample">{{result.diagnostics.sample}}</pre>
+            </template>
+          </template>
+        </template>
+        <template v-else-if="!guideVisible"
+          ><h2>场景设置</h2>
+          <button v-if="!guideVisible" class="outline guide-reopen" @click="toggleGuide(true)"><CircleCheck/>项目交付指引</button>
+          <p v-if="!doc.nodes.length">当前场景还没有对象。可打开交付指引选择模板，或从左侧导入 GLB / glTF ZIP。</p>
+          <p v-else>选中模型可调整位置、绑定数据和配置详情；双击对象聚焦，双击空白回到默认视角。</p>
+          <p>发布前请在预览中检查远距读数、异常状态和默认相机。</p></template
+        >
+      </aside>
+    </main></template
+  >
+</template>

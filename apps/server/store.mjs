@@ -1,0 +1,515 @@
+import { DatabaseSync } from 'node:sqlite'
+import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync,rmSync,statSync } from 'node:fs'
+import { join } from 'node:path'
+import { Worker } from 'node:worker_threads'
+import { createHash, randomUUID } from 'node:crypto'
+import {zipSync} from 'fflate'
+import {archive} from './archives.mjs'
+import {ancestors} from '../../packages/scene-engine/tree.ts'
+import Ajv from 'ajv'
+import { schema, initialScene, migrateScene } from '../../packages/scene-contract/index.ts'
+
+export const hash = (data) => createHash('sha256').update(data).digest('hex')
+export function fail(code, message) {
+  throw Object.assign(Error(message), { publicCode: code })
+}
+const validate = new Ajv({ strict: true }).compile(schema)
+let checking = false
+function inspect(data,zip,entry) {
+  if (checking) fail(429, '模型校验中，请稍后重试')
+  checking = true
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./validate.mjs', import.meta.url), {
+      execArgv: [],
+      workerData:{data,zip,entry},
+      resourceLimits: { maxOldGenerationSizeMb: 128, stackSizeMb: 4 },
+    })
+    const timer = setTimeout(() => {
+      worker.terminate()
+      reject(Error())
+    }, 8000)
+    worker.once('message', resolve)
+    worker.once('error', reject)
+    worker.once('exit', () => {
+      clearTimeout(timer)
+      reject(Error())
+    })
+  })
+    .catch(() => fail(422, '模型校验超时或资源超限'))
+    .finally(() => {
+      checking = false
+    })
+}
+
+export function openStore(dir, endpoint) {
+  const files = join(dir, 'models')
+  mkdirSync(files, { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000')
+  const version = db.prepare('PRAGMA user_version').get().user_version
+  if(version>8)throw Error('数据库版本不兼容，请升级平台')
+  for(let i=version+1;i<=8;i++){
+   db.exec(readFileSync(new URL('./migrations/00'+i+'.sql',import.meta.url),'utf8'))
+  }
+  const get = (sql, ...params) => db.prepare(sql).get(...params)
+  const all = (sql, ...params) => db.prepare(sql).all(...params)
+  const run = (sql, ...params) => db.prepare(sql).run(...params)
+  if (!get('SELECT id FROM drafts')) {
+    const scene = initialScene()
+    run('INSERT INTO drafts(id,document) VALUES (?,?)', scene.sceneId, JSON.stringify(scene))
+  }
+  if (endpoint) run('INSERT OR IGNORE INTO sources(id,endpoint) VALUES (?,?)', randomUUID(), endpoint)
+  const source = get('SELECT id FROM sources WHERE endpoint=?', endpoint ?? '')?.id
+  const draft=(id)=> {
+   const row=id?get('SELECT document FROM drafts WHERE id=? AND archived=0 AND deleted=0',id):get('SELECT document FROM drafts WHERE archived=0 AND deleted=0 ORDER BY rowid LIMIT 1')
+   if(!row)fail(404,'场景不存在、已归档或已删除')
+   return JSON.parse(row.document)
+  }
+  const scenes=()=>all('SELECT id,document,archived,deleted FROM drafts ORDER BY rowid').map(({id,document,archived,deleted})=>({id,name:JSON.parse(document).name,archived:!!archived,deleted:!!deleted}))
+  const docs=()=>[...all('SELECT document FROM drafts'),...all('SELECT document FROM versions')].map(r=>JSON.parse(r.document))
+  const referenceCount=id=>new Set(docs().filter(d=>d.nodes.some(n=>n.assetVersionId===id)).map(d=>d.sceneId)).size
+  const original=(a)=>join(files,a.original_hash+'.zip')
+  const file = (asset) => join(files, asset.hash + '.glb')
+  const asset = (id) => get('SELECT * FROM assets WHERE id=?', id)
+  const list = () =>
+    all('SELECT * FROM assets').map(({ report, ...row }) => ({ ...row, ...JSON.parse(report),references:referenceCount(row.id) }))
+  function check(scene) {
+    if (!validate(scene)) fail(400, '请检查名称、有限数值、正缩放和 JSON Pointer')
+    for(const b of scene.bindings)for(const link of b.links??[]){
+     let url
+     try{url=new URL(link.url)}catch{fail(400,'详情链接无效')}
+     if(!['http:','https:'].includes(url.protocol)||url.username||url.password)fail(400,'详情链接仅允许无用户凭据的 HTTP(S) 地址')
+    }
+    if (
+      new Set(scene.nodes.map((n) => n.id)).size !== scene.nodes.length ||
+      new Set(scene.bindings.map((b) => b.id)).size !== scene.bindings.length
+    )
+      fail(400, '重复标识')
+    if (
+      scene.bindings.some(
+        (b) =>
+          !scene.nodes.some((n) => n.bindingId === b.id) ||
+          (b.sourceVersion&&!get('SELECT id FROM sources WHERE id=?', b.sourceVersion)),
+      )
+    )
+      fail(400, '设备绑定无效')
+    let faces = 0
+    for (const n of scene.nodes) {
+      let chain
+      try{chain=ancestors(n,scene.nodes)}catch(e){fail(400,e.message)}
+      if(n.kind==='hotspot' ? !chain[0]?.assetVersionId : chain[0]&&chain[0].kind!=='group')fail(400,'父级类型不正确')
+      if(n.kind==='group'&&new Set(n.scale).size!==1)fail(400,'分组仅支持等比缩放')
+      if(n.bindingId&&!scene.bindings.some(b=>b.id===n.bindingId))fail(400,'绑定不存在')
+      if(n.kind==='group'||n.kind==='hotspot'){
+        if(n.assetVersionId)fail(400,'不能为分组或热点指定模型')
+        continue
+      }
+      const row = asset(n.assetVersionId)
+      if (!row || !existsSync(file(row))) fail(400, '缺少模型文件')
+      faces += JSON.parse(row.report).triangles
+      if (n.bindingId && !scene.bindings.some((b) => b.id === n.bindingId)) fail(400, '绑定不存在')
+    }
+    if (faces > 1500000) fail(400, '场景超过 150 万面')
+  }
+  function reusedAsset(previous,rootId){
+   if(!rootId||previous.asset_root_id===rootId)return {id:previous.id}
+   fail(409,'文件属于另一资产，不能作为此资产的新版本')
+  }
+  async function upload(name,data,entry,rootId){
+   if(typeof name!=='string'||!/^([^<>/\\\x00-\x1f]{1,72})\.(glb|zip)$/i.test(name)||!Buffer.isBuffer(data))
+    fail(400,'请选择 .glb 或 .zip 文件')
+   let logicalRoot=null
+   if(rootId){
+    const previousRoot=asset(rootId)
+    if(!previousRoot)fail(404,'资产不存在')
+    logicalRoot=previousRoot.asset_root_id
+   }
+   const zip=/\.zip$/i.test(name),originalHash=zip?hash(data):null
+   const previous=get('SELECT * FROM assets WHERE hash=?',hash(data))
+   if(previous)return reusedAsset(previous,logicalRoot)
+   const {glb,candidates,error,...report}=await inspect(data,zip,entry)
+   if(error)fail(422,error)
+   if(candidates)return {candidates}
+   const model=glb?Buffer.from(glb):data
+   return saveAsset(name,model,report,originalHash,zip?data:null,logicalRoot)
+  }
+  function saveAsset(name,model,report,originalHash=null,archiveBytes=null,rootId=null,identity=null){
+   const digest=hash(model)
+   const targetRoot=identity?.rootId??rootId
+   const previous=get('SELECT * FROM assets WHERE hash=?',digest)
+   if(previous){
+    if(identity&&previous.version!==identity.version)fail(409,'资产版本与既有记录冲突')
+    return reusedAsset(previous,targetRoot)
+   }
+   const used=all('SELECT hash,original_hash FROM assets').reduce((sum,a)=>sum+statSync(file(a)).size+(a.original_hash?statSync(original(a)).size:0),0)
+   if(used+model.length+(archiveBytes?.length??0)>256*1024*1024)fail(413,'模型卷超过 256 MiB')
+   const path=file({hash:digest})
+   const zip=originalHash?original({original_hash:originalHash}):null
+   const id=identity?.id??randomUUID()
+   const logicalRoot=targetRoot??id
+   let assetVersion=identity?.version??1
+   if(rootId&&!identity)assetVersion=(get('SELECT MAX(version) AS latest FROM assets WHERE asset_root_id=?',rootId)?.latest??0)+1
+   const newZip=zip&&!existsSync(zip)
+   try{
+     putFile(path,model)
+     if(newZip)putFile(zip,archiveBytes)
+     run('INSERT INTO assets(id,hash,name,bytes,report,uploaded_at,original_hash,asset_root_id,version) VALUES (?,?,?,?,?,?,?,?,?)',id,digest,name,model.length,JSON.stringify(report),Date.now(),originalHash,logicalRoot,assetVersion)
+   }catch(e){
+     for(const p of [path,newZip?zip:null].filter(Boolean))for(const f of [p,p+'.part'])rmSync(f,{force:true})
+     throw e
+   }
+   return {id}
+  }
+  function putFile(path,data){
+    writeFileSync(path+'.part',data,{mode:0o600,flush:true})
+    renameSync(path+'.part',path)
+  }
+  function assetMeta(id,name,tags){
+   if(typeof name!=='string'||name.length>80||!name.trim()||typeof tags!=='string'||tags.length>160)fail(400,'资产名称或标签无效')
+   if(!asset(id))fail(404,'资产不存在')
+   run('UPDATE assets SET name=?,tags=? WHERE id=?',name.trim(),tags,id)
+  }
+  function remove(id) {
+    const row = asset(id)
+    if (!row) fail(404, '模型不存在')
+    const refs = docs().filter((s) => s.nodes.some((n) => n.assetVersionId === id))
+    if (refs.length)
+      fail(
+        409,
+        '引用受保护：' +
+          refs
+            .map((s) => s.name + ' r' + s.revision)
+            .slice(0, 5)
+            .join('、'),
+      )
+    run('DELETE FROM assets WHERE id=?', id)
+    rmSync(file(row),{force:true})
+    if(row.original_hash&&!get('SELECT id FROM assets WHERE original_hash=?',row.original_hash))rmSync(original(row),{force:true})
+  }
+  function save(scene) {
+    const current = draft(scene.sceneId)
+    if (scene.sceneId !== current.sceneId || scene.revision !== current.revision)
+      fail(409, '版本已变化，请保留本页内容并重新核对')
+    check(scene)
+    for(const b of scene.bindings)syncDevice(b)
+    scene.revision++
+    run('UPDATE drafts SET document=? WHERE id=?', JSON.stringify(scene), scene.sceneId)
+    return scene
+  }
+  function migrateAsset(root,{scene:id,revision,from,to,nodes}){
+   const source=asset(from),target=asset(to)
+   if(!source||!target||source.asset_root_id!==root||target.asset_root_id!==root||source.asset_root_id!==target.asset_root_id)fail(409,'只能迁移同一资产根的版本')
+   if(from===to)fail(400,'目标版本与来源相同')
+   if(!Array.isArray(nodes)||!nodes.length||nodes.length>50||new Set(nodes).size!==nodes.length||nodes.some(id=>typeof id!=='string') )fail(400,'请选择要迁移的草稿对象')
+   const scene=draft(id)
+   if(scene.revision!==revision)fail(409,'版本已变化，请重新核对')
+   const selected=new Set(nodes)
+   const candidates=scene.nodes.filter(n=>n.assetVersionId===from&&selected.has(n.id))
+   if(candidates.length!==selected.size)fail(400,'只能迁移当前草稿中来自该版本的对象')
+   const next=JSON.parse(JSON.stringify(scene))
+   for(const node of next.nodes)if(selected.has(node.id))node.assetVersionId=to
+   return save(next)
+  }
+  function copied(scene,name){
+    const doc={...scene,sceneId:randomUUID(),revision:0,name}
+    check(doc)
+    for(const b of doc.bindings)syncDevice(b)
+    run('INSERT INTO drafts(id,document) VALUES (?,?)',doc.sceneId,JSON.stringify(doc))
+    return doc
+  }
+  const makeScene=(scene,name)=>copied(scene??initialScene(),name??'新建场景')
+  function archiveScene(id,archived){
+   const row=get('SELECT archived,deleted FROM drafts WHERE id=?',id)
+   if(!row||row.deleted)fail(404,'场景不存在')
+   if(archived&&!row.archived&&get('SELECT COUNT(*) AS count FROM drafts WHERE archived=0 AND deleted=0').count<=1)fail(400,'请保留至少一个可编辑场景')
+   run('UPDATE drafts SET archived=? WHERE id=?',archived?1:0,id)
+  }
+  function deleteScene(id){
+   const row=get('SELECT archived,deleted FROM drafts WHERE id=?',id)
+   if(!row)fail(404,'场景不存在')
+   if(row.deleted)return
+   if(!row.archived&&get('SELECT COUNT(*) AS count FROM drafts WHERE archived=0 AND deleted=0').count<=1)fail(400,'请保留至少一个可编辑场景')
+   run('UPDATE drafts SET deleted=1 WHERE id=?',id)
+  }
+  function restoreScene(id){
+   if(!get('SELECT id FROM drafts WHERE id=?',id))fail(404,'场景不存在')
+   run('UPDATE drafts SET deleted=0 WHERE id=?',id)
+  }
+  const versions=id=>all('SELECT id,name,created FROM versions WHERE scene=? ORDER BY rowid DESC',id)
+  function snapshot(s,name){
+    if(typeof name!=='string'||!name.trim()||name.length>80)fail(400,'请输入版本名')
+    const id=randomUUID()
+    run('INSERT INTO versions(id,scene,document,mapping_version,template_version,name,created) VALUES(?,?,?,?,?,?,?)',id,s.sceneId,JSON.stringify(s),randomUUID(),randomUUID(),name,Date.now())
+    return id
+  }
+  function rollback(scene,id,revision){
+    const row=get('SELECT document FROM versions WHERE id=? AND scene=?',id,scene)
+    if(!row)fail(404,'版本不存在')
+    return save({...JSON.parse(row.document),revision})
+  }
+  function publish(revision, secret, expires,scene,validateSource) {
+    const s = draft(scene)
+    if (s.revision !== revision) fail(409, '请先同步最新草稿')
+    check(s)
+    if (
+      !s.nodes.length ||
+      s.bindings.some(
+        (b) =>
+          !b.externalDeviceId ||
+          !b.fieldPath ||
+          (!b.deviceIdPath&&b.sourceVersion&&get('SELECT mode FROM sources WHERE id=?',b.sourceVersion)?.mode!=='device') ||
+          !(validateSource?validateSource(b):b.sourceVersion===source),
+      )
+    )
+      fail(400, '场景为空或来源未批准，请检查服务端配置')
+    const id=randomUUID()
+    db.exec('BEGIN IMMEDIATE')
+    try{
+      const version=snapshot(s,'发布 r'+revision)
+      run('INSERT INTO releases(id,version,digest,expires,revoked,cards) VALUES(?,?,?,?,0,?)', id, version, hash(secret), expires,JSON.stringify(publicCards(s)))
+      db.exec('COMMIT')
+    } catch (e) {
+      db.exec('ROLLBACK')
+      throw e
+    }
+    return id
+  }
+  const release = (id) =>
+    get(
+      'SELECT r.*,v.document FROM releases r JOIN versions v ON r.version=v.id WHERE r.id=? AND revoked=0 AND expires>?',
+      id,
+      Date.now(),
+    )
+  const releases = () => all('SELECT id,expires,revoked FROM releases ORDER BY rowid DESC')
+  const revoke = (id) => run('UPDATE releases SET revoked=1 WHERE id=?', id)
+  function toProject(id){
+    const scene=draft(id)
+    scene.bindings=scene.bindings.map(b=>({...b,sourceVersion:null}))
+    const files=Object.create(null)
+    const manifest={packageVersion:1,scene:{schemaVersion:scene.schemaVersion,sceneId:scene.sceneId,revision:scene.revision},assets:[]}
+    for(const assetId of new Set(scene.nodes.map(n=>n.assetVersionId).filter(Boolean))){
+     const a=asset(assetId)
+     const path='assets/'+a.id+'.glb'
+     files[path]=readFileSync(file(a))
+     manifest.assets.push({id:a.id,rootId:a.asset_root_id,version:a.version,name:a.name,path})
+    }
+    const json=(name,value)=>files[name]=Buffer.from(JSON.stringify(value))
+    json('scene.json',scene)
+    json('manifest.json',manifest)
+    json('templates/cards.json',scene.bindings.map(({id,title,label,unit,fieldPath,valueType,threshold})=>({id,title,label,unit,fieldPath,valueType,threshold})))
+    json('checksums.json',Object.fromEntries(Object.entries(files).map(([name,data])=>[name,hash(data)])))
+    if(Object.values(files).reduce((sum,f)=>sum+f.byteLength,0)>64*1024*1024)fail(413,'项目包超过 64 MiB')
+    return Buffer.from(zipSync(files,{level:0}))
+  }
+  function planAssetLineages(prepared){
+   const groups=new Map(),hashRoots=new Map()
+   for(const item of prepared.values()){
+    if(!groups.has(item.rootId))groups.set(item.rootId,[])
+    groups.get(item.rootId).push(item)
+    const otherRoot=hashRoots.get(item.digest)
+    if(otherRoot&&otherRoot!==item.rootId)fail(422,'同一文件不能属于包内多个资产根')
+    hashRoots.set(item.digest,item.rootId)
+   }
+   const mapping=new Map(),creations=[],rootSources=new Map(),occupiedRoots=new Map()
+   for(const [sourceRoot,items] of groups){
+    const found=new Map()
+    for(const item of items){
+     const row=get('SELECT * FROM assets WHERE hash=?',item.digest)
+     if(row)found.set(item.id,row)
+    }
+    let targetRoot
+    if(found.size){
+     targetRoot=found.values().next().value.asset_root_id
+     for(const row of found.values())if(row.asset_root_id!==targetRoot)fail(409,'项目包资产根与现有资产根冲突')
+     if(targetRoot!==sourceRoot&&get('SELECT id FROM assets WHERE asset_root_id=? LIMIT 1',sourceRoot))fail(409,'项目包根同时匹配多个现有资产根，导入冲突')
+    }else targetRoot=get('SELECT id FROM assets WHERE asset_root_id=? LIMIT 1',sourceRoot)?sourceRoot:randomUUID()
+    if(rootSources.has(targetRoot)&&rootSources.get(targetRoot)!==sourceRoot)fail(409,'多个项目根不能合并到同一现有资产根')
+    rootSources.set(targetRoot,sourceRoot)
+    let occupied=occupiedRoots.get(targetRoot)
+    if(!occupied){
+     occupied=new Set(all('SELECT version FROM assets WHERE asset_root_id=?',targetRoot).map(row=>row.version))
+     occupiedRoots.set(targetRoot,occupied)
+    }
+    const allocate=()=>{
+     let version=1
+     while(occupied.has(version))version++
+     occupied.add(version)
+     return version
+    }
+    const plannedHashes=new Map()
+    for(const item of items){
+     const previous=found.get(item.id)
+     if(previous){
+      mapping.set(item.id,previous.id)
+      plannedHashes.set(item.digest,previous.id)
+      continue
+     }
+     const duplicate=plannedHashes.get(item.digest)
+     if(duplicate){mapping.set(item.id,duplicate);continue}
+     const id=randomUUID()
+     const version=occupied.has(item.version)?allocate():item.version
+     occupied.add(version)
+     mapping.set(item.id,id)
+     plannedHashes.set(item.digest,id)
+     creations.push({id,rootId:targetRoot,version,name:item.name,data:item.data,report:item.report,digest:item.digest})
+    }
+   }
+   return {mapping,creations}
+  }
+  async function fromProject(bytes){
+    let files,manifest,scene
+    try{
+     files=await archive(bytes)
+     const obj=name=>JSON.parse(files.get(name))
+     manifest=obj('manifest.json')
+     const checksums=obj('checksums.json')
+     for(const [name,data] of files)if(name!=='checksums.json'&&hash(data)!==checksums[name])throw Error('项目包摘要无效')
+     if(manifest?.packageVersion>1)throw Error('项目包版本较新，请升级平台')
+     if(Object.keys(checksums).length!==files.size-1 || manifest?.packageVersion!==1||!Array.isArray(manifest.assets)||manifest.assets.length>80)throw Error('项目包版本或清单无效；当前仅支持 v1，无旧版来源')
+     scene=migrateScene(obj('scene.json'))
+     if(!validate(scene))throw Error('Scene v1 校验失败')
+    }catch(e){fail(422,e.message.slice(0,120))}
+    const prepared=new Map(),lineages=new Set()
+    const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+    for(const entry of manifest.assets){
+     if(!entry||typeof entry!=='object'||Array.isArray(entry))fail(422,'资产清单或版本元数据无效')
+     const {id,rootId=id,version=1,name,path}=entry
+     if(typeof id!=='string'||typeof rootId!=='string'||!uuid.test(id)||!uuid.test(rootId)||!Number.isInteger(version)||version<1||typeof path!=='string'||path!=='assets/'+id+'.glb'||typeof name!=='string'||!name.trim()||name.length>80)fail(422,'资产清单或版本元数据无效')
+     const lineage=rootId+'/'+version
+     if(prepared.has(id)||lineages.has(lineage))fail(422,'包内资产 ID 或 rootId/version 重复')
+     const data=files.get(path)
+     if(!data)fail(422,'资产清单或版本元数据无效')
+     lineages.add(lineage)
+     const report=await inspect(data,false)
+     if(report.error)fail(422,report.error)
+     prepared.set(id,{id,name,data,report,rootId,version,digest:hash(data)})
+    }
+    for(const n of scene.nodes)if(n.assetVersionId&&!prepared.has(n.assetVersionId))fail(422,'项目包缺少资产')
+    const {mapping:assetMapping,creations}=planAssetLineages(prepared)
+    const nodeIds=new Set(),bindingIds=new Set(),deviceInstanceIds=new Set()
+    for(const doc of docs()){
+     for(const n of doc.nodes)nodeIds.add(n.id)
+     for(const b of doc.bindings){bindingIds.add(b.id);deviceInstanceIds.add(b.deviceInstanceId)}
+    }
+    const reassign=(id,used,mapping)=>{
+     if(mapping.has(id))return mapping.get(id)
+     const replacement=used.has(id)?randomUUID():id
+     used.add(replacement)
+     mapping.set(id,replacement)
+     return replacement
+    }
+    const nodeMapping=new Map(),bindingMapping=new Map(),deviceMapping=new Map()
+    for(const n of scene.nodes)reassign(n.id,nodeIds,nodeMapping)
+    for(const b of scene.bindings){
+     reassign(b.id,bindingIds,bindingMapping)
+     reassign(b.deviceInstanceId,deviceInstanceIds,deviceMapping)
+    }
+    for(const n of scene.nodes){
+     n.id=nodeMapping.get(n.id)
+     if(n.parentId)n.parentId=nodeMapping.get(n.parentId)
+     if(n.bindingId)n.bindingId=bindingMapping.get(n.bindingId)
+    }
+    for(const b of scene.bindings){
+     b.id=bindingMapping.get(b.id)
+     b.deviceInstanceId=deviceMapping.get(b.deviceInstanceId)
+     b.sourceVersion=null
+    }
+    const created=[]
+    db.exec('BEGIN IMMEDIATE')
+    try{
+     for(const {id,rootId,version,name,data,report,digest} of creations){
+      saveAsset(name,data,report,null,null,null,{id,rootId,version})
+      created.push(file({hash:digest}))
+     }
+     for(const n of scene.nodes)if(n.assetVersionId)n.assetVersionId=assetMapping.get(n.assetVersionId)
+     const result=copied(scene,(scene.name+' · 导入').slice(0,80))
+     db.exec('COMMIT')
+     return result
+    }catch(e){
+     db.exec('ROLLBACK')
+     for(const p of created)rmSync(p,{force:true})
+     throw e
+    }
+  }
+  const device=id=>{
+   const row=get('SELECT * FROM device_instances WHERE id=?',id)
+   return row&&{id:row.id,profileId:row.profile_id,dataSourceId:row.data_source_id,externalDeviceId:row.external_device_id,displayAlias:row.display_alias,binding:JSON.parse(row.binding)}
+  }
+  const devices=()=>all('SELECT id FROM device_instances ORDER BY rowid').map(row=>device(row.id))
+  const deviceProfiles=()=>all('SELECT * FROM device_profiles ORDER BY name').map(row=>({
+   id:row.id,name:row.name,...JSON.parse(row.document),detailTemplateVersion:row.detail_template_version,createdAt:row.created_at,
+  }))
+  function addDeviceProfile(profile){
+   const {id,name,fields,rules,detailTemplateVersion,links=[]}=profile
+   run('INSERT INTO device_profiles(id,name,document,detail_template_version,created_at) VALUES(?,?,?,?,?)',
+    id,name,JSON.stringify({fields,rules,links}),detailTemplateVersion,Date.now())
+   return {id}
+  }
+  function addDevice(instance){
+   const {id,profileId,dataSourceId,externalDeviceId,displayAlias,binding}=instance
+   run('INSERT INTO device_instances(id,profile_id,data_source_id,external_device_id,display_alias,binding) VALUES(?,?,?,?,?,?)',
+    id,profileId,dataSourceId,externalDeviceId,displayAlias,JSON.stringify(binding))
+   return {id}
+  }
+  function syncDevice(b,update=true){
+   const existing=device(b.deviceInstanceId)
+   if(existing){
+    if(update)run('UPDATE device_instances SET data_source_id=?,external_device_id=?,binding=? WHERE id=?',b.sourceVersion,b.externalDeviceId,JSON.stringify(b),b.deviceInstanceId)
+    return
+   }
+   const profileId=randomUUID()
+   addDeviceProfile({
+    id:profileId,name:b.title+' 档案',detailTemplateVersion:randomUUID(),links:b.links??[],rules:b.rules??[],
+    fields:[{key:'value',label:b.label,valueType:b.valueType,unit:b.unit,precision:b.precision},
+     ...(b.fields??[]).map((field,index)=>({...field,key:'field-'+(index+1)}))],
+   })
+   addDevice({id:b.deviceInstanceId,profileId,dataSourceId:b.sourceVersion,externalDeviceId:b.externalDeviceId,displayAlias:b.title,binding:b})
+  }
+  for(const doc of docs())for(const b of doc.bindings)syncDevice(b,false)
+  function publicCards(scene){
+   return Object.fromEntries(scene.bindings.map(b=>[b.id,{
+    title:b.title,displayAlias:device(b.deviceInstanceId)?.displayAlias??b.title,label:b.label,unit:b.unit,
+    precision:b.precision,note:b.note,links:b.links,
+    fields:b.fields?.map(({label,unit,precision})=>({label,unit,precision})),
+   }]))
+  }
+  function audit(event,result,target,actor='owner',ip=''){
+   run('INSERT INTO audit_logs(event,result,target_digest,created_at,actor,ip_digest) VALUES(?,?,?,?,?,?)',event,result,hash(String(target)),Date.now(),actor,ip?hash(ip):'')
+  }
+  return {
+    check,source,publicCards,
+    deviceProfiles,devices,addDeviceProfile,addDevice,
+    audit,
+    auditLogs(limit=200){
+     const count=Number.isInteger(limit)?Math.max(1,Math.min(500,limit)):200
+     return all('SELECT event,result,target_digest,created_at,actor,ip_digest FROM audit_logs ORDER BY rowid DESC LIMIT ?',count)
+      .map(row=>({event:row.event,result:row.result,targetDigest:row.target_digest,createdAt:row.created_at,actor:row.actor,ipDigest:row.ip_digest}))
+    },
+    releaseAccess(id,limit=200){
+     const count=Number.isInteger(limit)?Math.max(1,Math.min(500,limit)):200
+     return all("SELECT event,result,target_digest,created_at,actor,ip_digest FROM audit_logs WHERE target_digest=? AND event IN ('release.session','release.manifest','release.model','release.telemetry.open','release.access') ORDER BY rowid DESC LIMIT ?",hash('release:'+id),count)
+      .map(row=>({event:row.event,result:row.result,targetDigest:row.target_digest,createdAt:row.created_at,actor:row.actor,ipDigest:row.ip_digest}))
+    },
+    presets:()=>all('SELECT * FROM presets ORDER BY name').map(r=>({...r,binding:JSON.parse(r.binding)})),
+    preset(name,binding){run('INSERT OR REPLACE INTO presets VALUES (?,?)',name,JSON.stringify(binding))},
+    sources:()=>all('SELECT id,label,mode,protocol,period,requires_secret,secret IS NOT NULL AS hasSecret FROM sources ORDER BY rowid'),
+    sourceConfig:id=>get('SELECT * FROM sources WHERE id=?',id),
+    addSource({id,endpoint,label,mode,protocol,period,required}){
+     if(get('SELECT id FROM sources WHERE endpoint=?',endpoint))fail(409,'此资源已登记')
+     run('INSERT INTO sources(id,endpoint,label,mode,protocol,period,requires_secret) VALUES(?,?,?,?,?,?,?)',id,endpoint,label,mode,protocol,period,+required)
+    },
+    setSecret(id,value){run('UPDATE sources SET secret=? WHERE id=?',value,id)},
+    draft,scenes,makeScene,archiveScene,deleteScene,restoreScene,versions,snapshot,rollback,migrateAsset,toProject,fromProject,assetMeta,original,
+    save,
+    upload,
+    list,
+    remove,
+    file,
+    asset,
+    publish,
+    release,
+    releases,
+    revoke,
+    close: () => db.close(),
+  }
+}
