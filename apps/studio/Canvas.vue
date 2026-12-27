@@ -336,7 +336,11 @@ function top() {
   camera.position.copy(controls.target).add(new Vector3(0, 12, 0.001))
   controls.update()
 }
-defineExpose({ focus, stopCruise, currentCamera, applyView: (state: Scene['defaultCamera']) => engine?.applyCamera(state) })
+function locate(id: string) {
+  stopCruise()
+  engine?.focus(id)
+}
+defineExpose({ focus, locate, stopCruise, currentCamera, applyView: (state: Scene['defaultCamera']) => engine?.applyCamera(state) })
 </script>
 <template>
   <section

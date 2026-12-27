@@ -6,6 +6,7 @@ import { createReadStream, readdirSync, existsSync, readFileSync } from 'node:fs
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import Ajv from 'ajv'
+import { viewerScene } from '../../packages/scene-contract/visibility.ts'
 import { binding } from '../../packages/scene-contract/index.ts'
 import { hash, fail, openStore } from './store.mjs'
 import {approved,createScheduler} from './telemetry.mjs'
@@ -350,7 +351,7 @@ export async function createApp(env = process.env) {
        for(const [id,p] of previews)if(p.owner===hash(req.cookies.studio)){hub.close(id);previews.delete(id)}
        if(previews.size>=32)fail(429,'预览数量已达上限')
        const id=randomUUID()
-       previews.set(id,{doc:req.body,owner:hash(req.cookies.studio),until:Math.min(Date.now()+1800000,authorize(req,'editor'))})
+       previews.set(id,{doc:viewerScene(req.body),owner:hash(req.cookies.studio),until:Math.min(Date.now()+1800000,authorize(req,'editor'))})
        return {id}
       })
       api.get('/previews/:id/manifest',async req=>manifest(preview(req).doc,null))
@@ -373,7 +374,7 @@ export async function createApp(env = process.env) {
        authorize(req,'owner')
        const release=store.release(req.params.id)
        if(!release)fail(404,'发布不存在、已过期或已撤销')
-       const document=JSON.parse(release.document)
+       const document=viewerScene(JSON.parse(release.document))
        const readings=await hub.snapshot(document)
        const publicManifest=manifest(document,release.version,release.cards?JSON.parse(release.cards):null)
        const models=[...new Set(document.nodes.map(n=>n.assetVersionId).filter(Boolean))].map(id=>({id,data:readFileSync(store.file(store.asset(id)))}))
@@ -396,7 +397,7 @@ export async function createApp(env = process.env) {
    const {name,revision,sceneId,nodes,bindings,defaultCamera,cameraBookmarks,environment}=scene
    return {name,revision,sceneId,nodes,defaultCamera,cameraBookmarks,environment,sceneVersionId,
     test:!!store.source&&bindings.some(b=>b.sourceVersion===store.source),
-    cards:cards??store.publicCards(scene)}
+    cards:cards ? Object.fromEntries(bindings.map(({id}) => [id, cards[id]])) : store.publicCards(scene)}
   }
   function sse(res,id,scene,until){
    res.hijack()
@@ -438,10 +439,10 @@ export async function createApp(env = process.env) {
       api.get('/manifest',async req=>{
        const release=active(req.params.id)
        store.audit('release.manifest','success','release:'+req.params.id,'release',req.ip)
-       return manifest(JSON.parse(release.document),release.version,release.cards?JSON.parse(release.cards):null)
+       return manifest(viewerScene(JSON.parse(release.document)),release.version,release.cards?JSON.parse(release.cards):null)
       })
       api.get('/models/:asset', async (req, res) => {
-        const scene = JSON.parse(active(req.params.id).document)
+        const scene = viewerScene(JSON.parse(active(req.params.id).document))
         if (!scene.nodes.some((n) => n.assetVersionId === req.params.asset))
           fail(403, '模型不属于此发布')
         const result=model(req.params.asset, res)
@@ -452,7 +453,7 @@ export async function createApp(env = process.env) {
         const release = active(req.params.id)
         const until = Math.min(release.expires, authorize(req, release.id))
         store.audit('release.telemetry.open','success','release:'+req.params.id,'release',req.ip)
-        return sse(res,release.id,JSON.parse(release.document),until)
+        return sse(res,release.id,viewerScene(JSON.parse(release.document)),until)
       })
     },
     { prefix: '/api/releases/:id' },

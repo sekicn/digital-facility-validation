@@ -286,6 +286,7 @@ test('附加流量缺失计入告警，主指标仍显示真实状态，同一�
   await viewer.screenshot({ path: 'evidence/pe-metric-comparison.png' })
   await compare.locator('summary').click()
   assert.equal(await compare.getAttribute('open'), null, '关闭对比后不得改变原展示')
+  await button(viewer, '全部空间').click()
   const search = viewer.getByRole('searchbox', { name: '搜索可见对象' })
   assert.equal(await search.count(), 1)
   const choose = async (label, option) => {
@@ -317,6 +318,7 @@ test('附加流量缺失计入告警，主指标仍显示真实状态，同一�
   assert.equal(await search.inputValue(), '')
   assert.equal(await viewer.locator('.dcim-object-list .node').count(), 2)
   await viewer.locator('.dcim-object-list .node').filter({ hasText: '循环泵 A' }).click()
+  await button(viewer, '全部空间').click()
   await put({ mode: 'missing-flow' })
   await events.filter({ hasText: '循环泵 A' }).filter({ hasText: /瞬时流量\s*—\s*无数据/ }).waitFor()
   assert.equal(await count.innerText(), '2')
@@ -355,6 +357,7 @@ test('附加流量缺失计入告警，主指标仍显示真实状态，同一�
   assert.equal(await count.innerText(), '2')
   await viewer.screenshot({ path: 'evidence/pe-alert-critical.png' })
   await criticalEvent.click()
+  await button(viewer, '全部空间').click()
   const received = await viewer.locator('.dcim-timestamp').innerText()
   await put({ mode: 'limited' })
   await viewer.locator('.dcim-detail .quality[data-quality=stale]').waitFor()

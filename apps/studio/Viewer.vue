@@ -2,11 +2,13 @@
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { labels, matchedComparison, unavailable, type Readings, type Reading } from '../../packages/data-contract'
 import type { Manifest, Model, Scene } from '../../packages/scene-contract'
+import { visibleSceneNodes } from '../../packages/scene-contract/visibility'
 import { api } from './api'
 import './display.css'
 import { disconnectReadings, refreshReadings } from './readings'
 import Canvas from './Canvas.vue'
 import Choice from './Choice.vue'
+import { buildSpaces } from './spaces'
 import { createStoryPlayback, storyDwellSeconds, type StoryPlaybackState } from './story-playback'
 import {
   Activity,
@@ -81,19 +83,11 @@ function format(value: number | string | boolean | null, precision?: number) {
   return typeof value === 'number' && precision !== undefined ? value.toFixed(precision) : value ?? '—'
 }
 const nodeLookup = computed(() => new Map((doc.value?.nodes ?? []).map(node => [node.id, node])))
-const visibleNodes = computed(() => {
-  const nodes = doc.value?.nodes ?? []
-  const lookup = nodeLookup.value
-  return nodes.filter((node) => {
-    for (let parent: Model | undefined = node; parent; parent = parent.parentId ? lookup.get(parent.parentId) : undefined)
-      if (parent.hidden) return false
-    return true
-  })
-})
+const visibleNodes = computed(() => visibleSceneNodes(doc.value?.nodes ?? []))
 const sceneObjects = computed(() => visibleNodes.value.filter((node) => node.kind !== 'group'))
 function bindingId(node?: Model) {
   if (!node || !doc.value) return null
-  return node.bindingId ?? (node.inherit ? doc.value.nodes.find((parent) => parent.id === node.parentId)?.bindingId : null) ?? null
+  return node.bindingId ?? (node.inherit && node.parentId ? nodeLookup.value.get(node.parentId)?.bindingId : null) ?? null
 }
 function cardFor(node?: Model) {
   const id = bindingId(node)
@@ -105,33 +99,19 @@ function readingFor(node?: Model): Reading {
   return values.value[node.id] ?? unavailable('loading')
 }
 const boundNodes = computed(() => sceneObjects.value.filter(node => bindingId(node)))
-const otherNodes = computed(() => visibleNodes.value.filter(node => node.kind === 'group' || !bindingId(node)))
+const otherNodes = computed(() => sceneObjects.value.filter(node => !bindingId(node)))
 const otherNodeIds = computed(() => new Set(otherNodes.value.map(node => node.id)))
-const groupPaths = computed(() => {
-  const paths = new Map<string, string>()
-  function visit(node: Model): string {
-    const cached = paths.get(node.id)
-    if (cached !== undefined) return cached
-    const parent = node.parentId ? nodeLookup.value.get(node.parentId) : undefined
-    const path = node.kind === 'group'
-      ? [parent ? visit(parent) : '', node.name].filter(Boolean).join(' / ')
-      : parent ? visit(parent) : ''
-    paths.set(node.id, path)
-    return path
-  }
-  for (const node of doc.value?.nodes ?? []) visit(node)
-  return paths
-})
+const spaces = computed(() => buildSpaces(visibleNodes.value))
+const visibleGroups = computed(() => spaces.value.groups)
 function groupPath(node: Model) {
-  return groupPaths.value.get(node.id) ?? ''
+  return spaces.value.path(node.id).map(group => group.name).join(' / ')
 }
 function inGroup(node: Model, id: string) {
-  if (!id) return true
-  for (let current: Model | undefined = node; current; current = current.parentId ? nodeLookup.value.get(current.parentId) : undefined)
-    if (current.id === id) return true
-  return false
+  return !id || spaces.value.path(node.id).some(group => group.id === id)
 }
-const visibleGroups = computed(() => visibleNodes.value.filter(node => node.kind === 'group'))
+const trail = computed(() => spaces.value.path(groupFilter.value))
+const children = computed(() => spaces.value.children.get(groupFilter.value) ?? [])
+const objectList = ref<HTMLElement>()
 const hasObjectFilters = computed(() => !!objectQuery.value || !!groupFilter.value || objectFilter.value !== 'bound')
 watch(objectFilter, value => {
   if (value === 'bound') showAllObjects.value = false
@@ -183,6 +163,8 @@ const attention = computed(() => {
   return events.sort((a, b) => issuePriority(b.issues[0]) - issuePriority(a.issues[0]))
 })
 const alertsByNode = computed(() => new Map(attention.value.map(event => [event.node.id, event.issues[0]])))
+const spaceCounts = computed(() => spaces.value.count(boundNodes.value, alertsByNode.value))
+const localCounts = computed(() => spaceCounts.value.get(groupFilter.value)!)
 const listedNodes = computed(() => {
   const nodes = objectFilter.value === 'attention'
     ? attention.value.map(event => event.node)
@@ -192,6 +174,7 @@ const listedNodes = computed(() => {
       ...(objectFilter.value === 'all' || showAllObjects.value ? otherNodes.value : []),
     ]
   const query = objectQuery.value.trim().toLowerCase()
+  if (query && objectFilter.value === 'all') nodes.push(...visibleGroups.value)
   return nodes.filter(node => (!query || node.name.toLowerCase().includes(query)) && inGroup(node, groupFilter.value))
 })
 interface MetricEntry {
@@ -275,17 +258,51 @@ function statusLabel(reading: Reading) {
 function eventLabel(reading: Reading) {
   return ['warning', 'critical'].includes(reading.status) ? statusLabel(reading) : labels[reading.quality]
 }
-function select(id: string, focus = false) {
-  const node = doc.value?.nodes.find(node => node.id === id)
-  if (node?.kind === 'group') {
-    groupFilter.value = id
-    objectFilter.value = 'all'
-    showAllObjects.value = true
-    return
+function enterSpace(id: string) {
+  groupFilter.value = id
+  if (objectList.value) objectList.value.scrollTop = 0
+  const current = item.value
+  if (!current || current.kind === 'group' || !inGroup(current, id)) {
+    selected.value = listedNodes.value.find(node => node.kind !== 'group')?.id
+      ?? sceneObjects.value.find(node => inGroup(node, id))?.id ?? ''
   }
+  if (!storyActive.value) canvas.value?.locate(id)
+}
+function selectFromList(node: Model) {
+  if (node.kind === 'group') {
+    objectQuery.value = ''
+    enterSpace(node.id)
+  } else if (visibleGroups.value.length && !objectQuery.value) {
+    reveal(node.id, true)
+  } else {
+    select(node.id)
+  }
+}
+function select(id: string, focus = false) {
+  const node = visibleNodes.value.find(node => node.id === id)
+  if (!node) return
+  if (node.kind === 'group') return enterSpace(id)
   selected.value = id
-  if (otherNodes.value.some(node => node.id === id)) showAllObjects.value = true
-  if (focus) canvas.value?.focus()
+  if (otherNodeIds.value.has(id)) showAllObjects.value = true
+  if (focus && !storyActive.value) canvas.value?.locate(id)
+}
+async function reveal(id: string, focus = false) {
+  const node = sceneObjects.value.find(node => node.id === id)
+  if (!node) return
+  groupFilter.value = spaces.value.path(id).at(-1)?.id ?? ''
+  if (visibleGroups.value.length) listOpen.value = true
+  if (!listedNodes.value.includes(node)) {
+    objectQuery.value = ''
+    objectFilter.value = bindingId(node) ? 'bound' : 'all'
+  }
+  select(id, focus)
+  await nextTick()
+  const list = objectList.value
+  const row = list?.querySelector<HTMLElement>('.node[aria-pressed="true"]:not([data-kind="group"])')
+  if (list && row) {
+    const top = row.getBoundingClientRect().top - list.getBoundingClientRect().top
+    if (top < 0 || top + row.offsetHeight > list.clientHeight) list.scrollTop += top - list.clientHeight / 2
+  }
 }
 async function nodeKeys(event: KeyboardEvent, id: string) {
   const nodes = listedNodes.value
@@ -444,7 +461,7 @@ onMounted(async () => {
     if(!manifestResponse.ok||!telemetryResponse.ok)throw Error('missing')
     doc.value=await manifestResponse.json()
     values.value=refreshReadings(await telemetryResponse.json(), Date.now(), true)
-    selected.value=(boundNodes.value[0] ?? visibleNodes.value[0])?.id??''
+    selected.value=(boundNodes.value[0] ?? sceneObjects.value[0])?.id??''
     message.value='离线快照 · 非实时'
    }catch{message.value='离线包缺少清单或读数'}
    return
@@ -454,7 +471,7 @@ onMounted(async () => {
   try {
     if (token) await api(prefix + 'session', 'POST', { token })
     doc.value = await api<Manifest>(prefix + 'manifest')
-    selected.value = (boundNodes.value[0] ?? visibleNodes.value[0])?.id ?? ''
+    selected.value = (boundNodes.value[0] ?? sceneObjects.value[0])?.id ?? ''
     if (!disposed) subscribe()
   } catch {
     message.value = '无法打开，请检查网络与分享权限'
@@ -515,7 +532,7 @@ onBeforeUnmount(() => {
         ref="canvas"
         :key="doc.sceneId"
         class="dcim-canvas"
-        :nodes="doc.nodes"
+        :nodes="visibleNodes"
         :environment="doc.environment"
         :camera="doc.defaultCamera"
         :bookmarks="doc.cameraBookmarks"
@@ -526,7 +543,7 @@ onBeforeUnmount(() => {
         :captions="captions"
         :story-active="storyActive"
         presentation
-        @pick="select"
+        @pick="reveal($event)"
         @interact="showHint = false"
       >
         <button :disabled="storyBookmarks.length < 2" :title="storyBookmarks.length < 2 ? '至少保存两个相机书签后开始汇报' : '按保存顺序自动汇报，Esc 结束'" @click="startStory"><Presentation />汇报演示</button>
@@ -548,13 +565,31 @@ onBeforeUnmount(() => {
         <PanelLeftClose v-if="listOpen" /><PanelLeftOpen v-else />
       </button>
       <aside v-if="listOpen" class="viewer-tree dcim-objects" aria-label="场景对象">
-        <div class="dcim-panel-heading"><span><List />监测设备</span><small>{{ boundNodes.length }}</small></div>
+        <div class="dcim-panel-heading"><span><List />{{ visibleGroups.length ? '全场监测设备' : '监测设备' }}</span><small>{{ boundNodes.length }}</small></div>
         <div class="dcim-object-filters">
           <label class="dcim-object-search"><Search/><input type="search" aria-label="搜索可见对象" placeholder="搜索名称" v-model="objectQuery" @keydown.esc.stop="!$event.isComposing && (objectQuery = '')" /></label>
           <Choice compact label="显示范围" v-model="objectFilter" :options="[{value:'bound',label:'已绑定设备'},{value:'attention',label:'仅异常'},{value:'all',label:'全部对象'}] as const"/>
-          <Choice v-if="visibleGroups.length" compact label="空间分组" v-model="groupFilter" :options="[{value:'',label:'全部分组'},...visibleGroups.map(node=>({value:node.id,label:groupPath(node)}))]"/>
+          <Choice v-if="visibleGroups.length" compact label="空间分组" :model-value="groupFilter" @update:model-value="enterSpace" :options="[{value:'',label:'全部分组'},...visibleGroups.map(node=>({value:node.id,label:groupPath(node)}))]"/>
         </div>
-        <div class="dcim-object-list" role="group" aria-label="选择场景对象">
+        <nav v-if="visibleGroups.length" class="space-nav" aria-label="空间导航">
+          <div class="space-trail">
+            <button :aria-current="!trail.length ? 'location' : undefined" @click="enterSpace('')">全部空间</button>
+            <template v-for="group in trail" :key="group.id">
+              <ChevronRight />
+              <button :aria-current="group.id === groupFilter ? 'location' : undefined" @click="enterSpace(group.id)">{{ group.name }}</button>
+            </template>
+          </div>
+          <div class="space-summary" aria-live="polite">
+            <span>监测设备 {{ localCounts.total }}</span>
+            <span :class="{ 'space-alert': localCounts.alerts }">异常 {{ localCounts.alerts }}</span>
+          </div>
+        </nav>
+        <div ref="objectList" class="dcim-object-list" role="group" aria-label="选择场景对象">
+          <button v-for="group in (objectQuery.trim() ? [] : children)" :key="group.id" class="space-child" :aria-label="'进入空间 ' + group.name" @click="enterSpace(group.id)">
+            <Folder /><span>{{ group.name }}</span>
+            <small :class="{ 'space-alert': spaceCounts.get(group.id)?.alerts }">{{ spaceCounts.get(group.id)?.total }} 台 · {{ spaceCounts.get(group.id)?.alerts }} 异常</small>
+            <ChevronRight />
+          </button>
           <template v-for="(node, index) of listedNodes" :key="node.id">
             <div v-if="otherNodeIds.has(node.id) && (index===0 || !otherNodeIds.has(listedNodes[index-1].id))" class="dcim-other-label">其他对象</div>
           <button
@@ -562,7 +597,7 @@ onBeforeUnmount(() => {
             :data-node-id="node.id"
             :data-kind="node.kind"
             :aria-pressed="node.kind==='group' ? groupFilter===node.id : selected === node.id"
-            @click="select(node.id)"
+            @click="selectFromList(node)"
             @dblclick="select(node.id, true)"
             @keydown="nodeKeys($event, node.id)"
           >
@@ -573,7 +608,8 @@ onBeforeUnmount(() => {
             <small v-else>{{ alertsByNode.has(node.id) ? '异常' : labels[readingFor(node).quality] }}</small>
           </button>
           </template>
-          <p v-if="!listedNodes.length" class="dcim-empty"><span>{{ hasObjectFilters ? '没有符合当前条件的对象。' : '当前没有已绑定设备' }}</span><button v-if="hasObjectFilters" @click="clearObjectFilters">清除搜索与筛选</button></p>
+          <p v-if="!listedNodes.length && !children.length && groupFilter && !objectQuery && objectFilter === 'bound'" class="dcim-empty">此空间暂无监测设备</p>
+          <p v-else-if="!listedNodes.length && (!children.length || objectQuery || objectFilter === 'attention')" class="dcim-empty"><span>{{ hasObjectFilters ? '没有符合当前条件的对象。' : '当前没有已绑定设备' }}</span><button v-if="hasObjectFilters" @click="clearObjectFilters">清除搜索与筛选</button></p>
         </div>
         <button v-if="otherNodes.length && objectFilter==='bound'" class="dcim-object-overview" :aria-expanded="showAllObjects" @click="showAllObjects = !showAllObjects">
           <span><Unplug />对象总览 · {{ summary.total }}</span><small data-metric="pending">未绑定 <strong>{{ summary.pending }}</strong></small>
@@ -583,7 +619,8 @@ onBeforeUnmount(() => {
       <aside class="viewer-details dcim-detail" aria-label="设备详情">
         <div class="dcim-detail-kicker">对象详情 <span :class="reading.status">主指标 · {{ statusLabel(reading) }}</span></div>
         <h2><Box />{{ item?.name || '对象详情' }}</h2>
-        <article :class="reading.status">
+        <p v-if="!item" class="dcim-empty">此空间暂无可选对象</p>
+        <article v-else :class="reading.status">
           <h3 v-if="card?.title && card.title !== item?.name">{{ card.title }}</h3>
           <p v-if="card?.displayAlias && card.displayAlias !== item?.name && card.displayAlias !== card.title" class="dcim-alias">{{ card.displayAlias }}</p>
           <p v-if="card?.note">{{ card.note }}</p>
@@ -613,7 +650,7 @@ onBeforeUnmount(() => {
             <Choice compact label="对比指标" v-model="selectedMetricKey" :options="comparisonGroups.map(group=>({value:group.key,label:group.label+(group.unit?' · '+group.unit:'')}))"/>
             <small>同标签同单位 · 实时 {{ comparisonLiveCount }} / {{ currentComparison.entries.length }} 个读数</small>
             <div class="comparison-list">
-              <button v-for="entry in rankedComparisonEntries" :key="entry.node.id" class="comparison-row" :data-status="entry.reading.status" @click="select(entry.node.id, true)">
+              <button v-for="entry in rankedComparisonEntries" :key="entry.node.id" class="comparison-row" :data-status="entry.reading.status" @click="reveal(entry.node.id, true)">
                 <span class="comparison-name">{{ entry.node.name }}</span>
                 <strong>{{ format(entry.reading.value, entry.precision) }} <small v-if="entry.reading.value !== null">{{ currentComparison.unit }}</small></strong>
                 <small>{{ labels[entry.reading.quality] }}<template v-if="['warning','critical'].includes(entry.reading.status)"> · {{ statusLabel(entry.reading) }}</template></small>
@@ -628,7 +665,7 @@ onBeforeUnmount(() => {
       <section class="dcim-events" :class="{attention:attention.length}" aria-label="越限与数据质量">
         <div class="dcim-event-title"><AlertTriangle /><span>越限与数据质量</span><b>{{ attention.length }}</b></div>
         <div v-if="attention.length" class="dcim-event-list">
-          <button v-for="event in attention" :key="event.node.id" @click="select(event.node.id, true)">
+          <button v-for="event in attention" :key="event.node.id" @click="reveal(event.node.id, true)">
             <strong>{{ event.node.name }}</strong>
             <span class="dcim-event-issues">
               <span v-for="(issue, index) in event.issues" :key="index" class="dcim-event-issue" :data-status="issue.value.status">

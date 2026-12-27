@@ -327,6 +327,7 @@ test(
       ['候诊区环境采集器 IAQ-01', '685'],
       ['公共走廊环境采集器 IAQ-02', '52.6'],
     ]) {
+      await button(viewer, '全部空间').click()
       await viewer.locator('.dcim-object-list .node').filter({ hasText: name }).click()
       await assertLiveValue(viewer, value)
     }
@@ -372,6 +373,7 @@ test(
     await assertLiveValue(viewer, '18.4')
     const compare = viewer.locator('.dcim-compare')
     await compare.locator('summary').click()
+    await button(viewer, '全部空间').click()
     assert.deepEqual(
       await viewer.getByRole('combobox', { name: '对比指标', exact: true }).inputValue(),
       '送风温度 · °C',
@@ -417,6 +419,7 @@ test(
       body: JSON.stringify({ mode: 'missing-co2' }),
     })
     assert.equal(response.status, 200)
+    await button(viewer, '全部空间').click()
     await viewer.locator('.dcim-object-list .node').filter({ hasText: 'IAQ-01' }).click()
     await viewer.locator('.dcim-detail .quality[data-quality=no_data]').waitFor()
     assert.equal(await viewer.locator('.dcim-detail .reading').innerText(), '—')
@@ -444,6 +447,7 @@ test(
       body: JSON.stringify({ mode: 'outage' }),
     })
     assert.equal(response.status, 200)
+    await button(viewer, '全部空间').click()
     await viewer.locator('.dcim-object-list .node').filter({ hasText: 'AHU-01' }).click()
     await viewer.locator('.dcim-detail .quality[data-quality=stale]').waitFor()
     assert.equal(await viewer.locator('.dcim-detail .reading').innerText(), '—')
