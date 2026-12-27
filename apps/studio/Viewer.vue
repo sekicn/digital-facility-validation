@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
-import { labels, unavailable, type Readings, type Reading } from '../../packages/data-contract'
+import { labels, type Readings, type Reading } from '../../packages/data-contract'
 import type { Manifest, Model, Scene } from '../../packages/scene-contract'
 import { api } from './api'
 import './display.css'
-import { disconnectReadings, refreshReadings } from './readings'
+import { createViewerRuntime } from './viewer-runtime'
 import Canvas from './Canvas.vue'
 import Choice from './Choice.vue'
 import { distribution, isLiveMetric, metricFields, metricLayers, palette, type MetricGroup } from './metric-layer'
@@ -84,11 +84,24 @@ const storyPlayback = createStoryPlayback({
   },
 })
 const now = ref(new Date())
-let stream: EventSource | undefined
-let disposed = false
-let attempt = 0
-let retry = 0
 let clock = 0
+const runtime = createViewerRuntime({
+  api: (path, method = 'GET', body) => api(path, method, body),
+  fetch: url => fetch(url),
+  stream: url => new EventSource(url),
+  now: () => Date.now(),
+  setTimeout: (callback, delay) => window.setTimeout(callback, delay),
+  clearTimeout: handle => window.clearTimeout(handle as number),
+  consumeToken: () => {
+    if (!props.preview) history.replaceState(null, '', location.pathname + location.search)
+  },
+  onUpdate(state) {
+    doc.value = state.doc
+    values.value = state.values
+    selected.value = state.selected
+    message.value = state.message
+  },
+})
 
 const query = computed(() => createViewerQuery(doc.value))
 const visibleNodes = computed(() => query.value.visibleNodes)
@@ -287,7 +300,7 @@ function changeLayer(key: string) {
   const origin = layerOrigin.value
   if (!key && origin) {
     canvas.value?.stopCruise()
-    selected.value = origin.selected
+    runtime.select(origin.selected)
     groupFilter.value = origin.space
     objectQuery.value = origin.query
     objectFilter.value = origin.filter
@@ -357,8 +370,8 @@ function enterSpace(id: string) {
   if (objectList.value) objectList.value.scrollTop = 0
   const current = item.value
   if (!current || current.kind === 'group' || !inGroup(current, id)) {
-    selected.value = listedNodes.value.find(node => node.kind !== 'group')?.id
-      ?? sceneObjects.value.find(node => inGroup(node, id))?.id ?? ''
+    runtime.select(listedNodes.value.find(node => node.kind !== 'group')?.id
+      ?? sceneObjects.value.find(node => inGroup(node, id))?.id ?? '')
   }
   if (!storyActive.value) canvas.value?.locate(id)
 }
@@ -376,7 +389,7 @@ function select(id: string, focus = false) {
   const node = visibleNodes.value.find(node => node.id === id)
   if (!node) return
   if (node.kind === 'group') return enterSpace(id)
-  selected.value = id
+  runtime.select(id)
   if (otherNodeIds.value.has(id)) showAllObjects.value = true
   const intent = classicSelectionIntent({ gesture: focus ? 'double' : 'single', id, autoFocus: !storyActive.value })
   if (intent.focus) canvas.value?.locate(intent.focus)
@@ -454,7 +467,7 @@ function endInspection() {
   inspectionOrigin.value = undefined
   canvas.value?.stopCruise()
   if (!origin) return
-  selected.value = origin.selected
+  runtime.select(origin.selected)
   groupFilter.value = origin.space
   objectQuery.value = origin.query
   objectFilter.value = origin.filter
@@ -574,87 +587,24 @@ function viewerKeys(event: KeyboardEvent) {
     void toggleFullscreen()
   }
 }
-function subscribe() {
-  stream?.close()
-  if (!attempt) {
-    message.value = '正在同步读数'
-    values.value = {}
-  }
-  const events = new EventSource('/api/' + prefix + 'telemetry')
-  stream = events
-  let sequence = 0
-  events.addEventListener('snapshot', (event) => {
-    sequence = Number(event.lastEventId)
-    if (disposed || events !== stream) return
-    values.value = refreshReadings(JSON.parse(event.data), Date.now())
-    attempt = 0
-    message.value = '通道已连接'
-  })
-  events.addEventListener('delta', (event) => {
-    if (disposed || events !== stream) return
-    if (Number(event.lastEventId) !== sequence + 1) {
-      subscribe()
-      return
-    }
-    sequence++
-    values.value = refreshReadings({ ...values.value, ...JSON.parse(event.data) }, Date.now())
-  })
-  events.onerror = async () => {
-    events.close()
-    if (disposed || events !== stream) return
-    stream = undefined
-    message.value = '连接中断，正在重试'
-    const disconnected = disconnectReadings(values.value)
-    values.value = Object.fromEntries(
-      (doc.value?.nodes ?? []).map((node) => [node.id, disconnected[node.id] ?? unavailable('offline')]),
-    )
-    try {
-      const response = await fetch('/api/' + prefix + 'manifest')
-      if ([401, 403].includes(response.status)) {
-        doc.value = undefined
-        message.value = '访问已失效，请检查分享权限或重新打开链接'
-        return
-      }
-    } catch {
-    }
-    if (!disposed) retry = window.setTimeout(subscribe, Math.min(30000, 1000 * 2 ** attempt++))
-  }
-}
-onMounted(async () => {
+onMounted(() => {
   document.addEventListener('fullscreenchange', fullscreenChanged)
   window.addEventListener('keydown', viewerKeys, true)
   clock = window.setInterval(() => {
     now.value = new Date()
-    if (!props.offline) values.value = refreshReadings(values.value, now.value.getTime())
+    runtime.tick()
   }, 1000)
-  if(props.offline){
-   try{
-    const [manifestResponse,telemetryResponse]=await Promise.all([fetch('release/manifest.json'),fetch('release/telemetry.json')])
-    if(!manifestResponse.ok||!telemetryResponse.ok)throw Error('missing')
-    doc.value=await manifestResponse.json()
-    values.value=refreshReadings(await telemetryResponse.json(), Date.now(), true)
-    selected.value=(boundNodes.value[0] ?? sceneObjects.value[0])?.id??''
-    message.value='离线快照 · 非实时'
-   }catch{message.value='离线包缺少清单或读数'}
-   return
-  }
-  const token = props.preview ? '' : location.hash.slice(1)
-  if (!props.preview) history.replaceState(null, '', location.pathname + location.search)
-  try {
-    if (token) await api(prefix + 'session', 'POST', { token })
-    doc.value = await api<Manifest>(prefix + 'manifest')
-    selected.value = (boundNodes.value[0] ?? sceneObjects.value[0])?.id ?? ''
-    if (!disposed) subscribe()
-  } catch {
-    message.value = '无法打开，请检查网络与分享权限'
-  }
+  void runtime.open({
+    id: props.id,
+    preview: props.preview,
+    offline: props.offline,
+    token: props.preview ? '' : location.hash.slice(1),
+  })
 })
 onBeforeUnmount(() => {
-  disposed = true
+  runtime.dispose()
   storyPlayback.dispose()
-  clearTimeout(retry)
   clearInterval(clock)
-  stream?.close()
   document.removeEventListener('fullscreenchange', fullscreenChanged)
   window.removeEventListener('keydown', viewerKeys, true)
 })
