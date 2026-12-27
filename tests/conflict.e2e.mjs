@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -10,6 +10,9 @@ import { createApp } from '../apps/server/index.mjs'
 import { startTest } from '../apps/test-api/index.mjs'
 
 process.env.CHROME_BIN ||= '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+const f02Evidence = process.env.G0_F02_EVIDENCE_DIR || 'evidence'
+mkdirSync(f02Evidence, { recursive: true })
+const f02Shot = (page, name) => page.screenshot({ path: join(f02Evidence, 'g0-f02-' + name + '.png') })
 
 async function fixture(t, settings = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'studio-conflict-'))
@@ -176,11 +179,21 @@ test('AC-09 连续 20 次编辑、撤销和重做恢复同一份 Scene JSON', { 
 })
 
 test('AC-08 两个独立浏览器上下文产生 409，可比较并保留冲突副本', { timeout: 40000 }, async (t) => {
-  const { login, workspace } = await fixture(t)
+  const { base, login, workspace } = await fixture(t)
   const first = await login()
   const second = await login()
   assert.notEqual(first.context(), second.context(), '两个页面必须使用独立浏览器上下文')
   const stale = (await workspace(second)).draft
+  const traffic = []
+  second.on('request', (request) => {
+    if (request.url().includes('/api/manage/')) traffic.push('> ' + request.method() + ' ' + new URL(request.url()).pathname)
+  })
+  second.on('requestfinished', (request) => {
+    if (request.url().includes('/api/manage/')) traffic.push('< ' + request.method() + ' ' + new URL(request.url()).pathname)
+  })
+  second.on('requestfailed', (request) => {
+    if (request.url().includes('/api/manage/')) traffic.push('! ' + request.method() + ' ' + new URL(request.url()).pathname)
+  })
   await fill(first, '场景名', '浏览器 A')
   await save(first)
   await fill(second, '场景名', '浏览器 B')
@@ -195,18 +208,42 @@ test('AC-08 两个独立浏览器上下文产生 409，可比较并保留冲突�
   assert.equal(attempts, conflictAttempts, '409 不得自动重试或覆盖')
   await button(second, '比较服务器版本').click()
   await second.getByText(/服务器 浏览器 A · r1/).waitFor()
-  const created = second.waitForResponse(
-    (response) => response.url().endsWith('/api/manage/scenes') && response.request().method() === 'POST',
-  )
-  await button(second, '保留为新副本').click()
-  await nameScene(second, '副本名称', '浏览器 B')
-  const copy = await (await created).json()
-  assert.notEqual(copy.sceneId, stale.sceneId)
-  assert.equal(copy.revision, 0)
-  assert.equal(copy.name, '浏览器 B')
-  await second.waitForFunction((id) => localStorage.getItem('studio:last') === id, copy.sceneId)
-  assert.equal((await workspace(second, copy.sceneId)).draft.name, '浏览器 B')
-  assert.equal((await workspace(first, stale.sceneId)).draft.name, '浏览器 A', '原服务器版本不被覆盖')
+  const beforeCopy = await workspace(second, stale.sceneId)
+  assert.equal(beforeCopy.draft.name, '浏览器 A')
+  assert.equal(beforeCopy.scenes.length, 1, '确认副本前不得产生半写入场景')
+  await f02Shot(second, 'compare')
+  try {
+    const created = second.waitForResponse(
+      (response) => response.url().endsWith('/api/manage/scenes') && response.request().method() === 'POST',
+    )
+    await button(second, '保留为新副本').click()
+    await nameScene(second, '副本名称', '浏览器 B')
+    const createdResponse = await created
+    assert.equal(createdResponse.status(), 200)
+    const copy = await createdResponse.json()
+    assert.notEqual(copy.sceneId, stale.sceneId)
+    assert.equal(copy.revision, 0)
+    assert.equal(copy.name, '浏览器 B')
+    assert.equal(attempts, conflictAttempts, '创建冲突副本不得再次使用旧 revision 保存')
+    await second.waitForFunction((id) => localStorage.getItem('studio:last') === id, copy.sceneId)
+    const copiedWorkspace = await workspace(second, copy.sceneId)
+    assert.equal(copiedWorkspace.draft.name, '浏览器 B')
+    assert.equal(copiedWorkspace.scenes.length, 2, '只能新增一份副本')
+    assert.equal((await workspace(first, stale.sceneId)).draft.name, '浏览器 A', '原服务器版本不被覆盖')
+    const denied = await fetch(base + '/api/manage/scenes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Studio': '1' },
+      body: JSON.stringify({ name: '不应创建' }),
+    })
+    assert.equal(denied.status, 403, '无管理会话不得创建副本')
+    assert.equal((await workspace(second)).scenes.length, 2, '越权请求不得产生半写入场景')
+    console.log('G0/F02 管理请求序列', traffic)
+    await f02Shot(second, 'copy-created')
+  } catch (error) {
+    console.log('G0/F02 失败时管理请求序列', traffic)
+    await f02Shot(second, 'failure')
+    throw error
+  }
 })
 
 test('AC-09 保存中撤销后仍协调 revision 并保存当前内容', { timeout: 30000 }, async (t) => {

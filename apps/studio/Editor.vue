@@ -277,7 +277,7 @@ async function newScene(from?:string){
  const name=result?.name.trim()
  if(!name)return
  if(dirty.value && !from && !await askConfirm('切换场景？','继续新建',false,'未保存编辑将保留在浏览器草稿。'))return
- if(from)await saveIfNeeded()
+ if(from&&autoState.value!=='版本冲突')await saveIfNeeded()
  const d=await api<Scene>('manage/scenes','POST',{name,from,copy:from&&autoState.value==='版本冲突'?doc.value:undefined})
  await load(true,d.sceneId)
  if(from)feedback(`已创建「${name}」；原场景与已发布版本保持不变。`)
