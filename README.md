@@ -24,6 +24,7 @@
 - [PE29 批量数据绑定复用](docs/PE29批量数据绑定复用.md)
 - [PE30 批量设备清单快捷录入](docs/PE30批量设备清单快捷录入.md)
 - [PE31 现场告警巡检](docs/PE31现场告警巡检.md)
+- [PE32 现场巡检记录导出](docs/PE32现场巡检记录导出.md)
 
 ## 当前能力
 
@@ -105,6 +106,17 @@ npm start
 专项回归使用真实本机 HTTP fixture：循环泵 01/04 分别绑定 A/B 的 `/metrics/dischargePressure`（出口压力，MPa），补充字段为 `/metrics/flowRate`（瞬时流量，m³/h）；缓冲罐 01 绑定 C 的 `/metrics/tankLevel`（液位，%）。测试通过 PUT 改值并检查轮询、SSE、浮签和详情，也分别覆盖压力、流量、液位缺字段。所有数值和阈值仅用于明确标识的测试场景，不代表客户生产配置，Viewer 不含这些行业字段的硬编码值。
 
 新空间样板在同一发布版本上检查 1280×720、1440×900、1920×1080 和 3840×2160 布局，保留正常、告警和缺数据截图。4K 截图只证明布局，不构成目标 GPU 帧率证据。修复前独立复审见 `evidence/PE-independent-audit.md`，最新实测结果见 [PE 验收报告](docs/PE验收报告.md)。
+
+## PE32 现场巡检记录导出
+
+Viewer 的“越限与数据质量”区域可一键导出当前巡检快照 CSV。巡检中导出当前队列，退出后导出当前空间、搜索和筛选范围；摘要与明细包含真实异常、质量、单位、原因及采集/接收/导出时间。无异常也生成真实 0 计数摘要，无数据和失联明确标记。
+
+文件使用中文文件名、UTF-8 BOM 和 CSV 公式注入防护，仅在本地生成，不写服务端确认或历史记录，不导出源 URL、凭证或隐藏对象。实际浏览器下载与 Excel/WPS 打开待验，详见 [PE32 验收记录](docs/PE32现场巡检记录导出.md)。
+
+```bash
+NODE_ENV=test node --test tests/inspection-export.test.mjs tests/inspection.test.mjs
+npm run typecheck
+```
 
 ## PE31 现场告警巡检
 

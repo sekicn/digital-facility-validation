@@ -256,6 +256,27 @@
   font-size: var(--display-caption);
   white-space: normal;
 }
+.inspection-export {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--dcim-line);
+}
+.inspection-export button {
+  min-height: 36px;
+  color: var(--dcim-cyan);
+}
+.inspection-export small,
+.inspection-export-message {
+  color: var(--muted);
+  font-size: var(--display-caption);
+}
+.inspection-export-message {
+  margin: 0;
+  padding: 0 12px 8px;
+}
 .inspection-start {
   width: 100%;
   min-height: 40px;
@@ -331,6 +352,7 @@
   margin: 0;
 }
 @media (pointer: coarse) {
+  .inspection-export button,
   .inspection-start,
   .inspection-actions button,
   .inspection-empty button {

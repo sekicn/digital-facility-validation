@@ -12,6 +12,7 @@ import { distribution, isLiveMetric, metricFields, metricLayers, palette, type M
 import { buildSpaces } from './spaces'
 import { createStoryPlayback, storyDwellSeconds, type StoryPlaybackState } from './story-playback'
 import { buildInspectionQueue, inspectionIndex } from './inspection'
+import { createInspectionCsv, inspectionCsvFilename, scopeInspectionEvents } from './inspection-export'
 import {
   Activity, Layers,
   CircleCheck, Unplug,
@@ -20,6 +21,7 @@ import {
   Boxes,
   Clock3,
   Database,
+  Download,
   List,
   Maximize2,
   Minimize2,
@@ -46,6 +48,7 @@ const canvas = ref<InstanceType<typeof Canvas>>()
 const fullscreen = ref(false)
 const displayMode = ref<'native' | 'immersive' | ''>('')
 const displayMessage = ref('')
+const inspectionExportMessage = ref('')
 const listOpen = ref(true)
 const showAllObjects = ref(false)
 const objectQuery = ref('')
@@ -142,6 +145,8 @@ function issueFor(value: Reading, field?: { label: string; unit: string; precisi
   const unit = field?.unit ?? ''
   return {
     label: field?.label ?? '主指标',
+    unit,
+    precision: field?.precision,
     value,
     measurement: matchedComparison(value, unit, field?.precision) ||
       (value.value === null ? '—' : [format(value.value, field?.precision), unit].join(' ').trim()),
@@ -196,6 +201,48 @@ const listedNodes = computed(() => {
   if (query && objectFilter.value === 'all') nodes.push(...visibleGroups.value)
   return nodes.filter(node => (!query || node.name.toLowerCase().includes(query)) && inGroup(node, groupFilter.value))
 })
+const inspectionExportEvents = computed(() => {
+  const events = inspectionActive.value ? inspectionQueue.value : scopeInspectionEvents(
+    attention.value,
+    new Set(listedNodes.value.map(node => node.id)),
+  )
+  return events.map(event => ({
+    path: groupPath(event.node) || '未分组',
+    name: event.node.name,
+    issues: event.issues,
+  }))
+})
+const inspectionExportScope = computed(() => {
+  if (inspectionActive.value) return '当前巡检队列'
+  const group = groupFilter.value ? nodeLookup.value.get(groupFilter.value) : undefined
+  return group ? groupPath(group) : '全部空间'
+})
+const inspectionExportFilter = computed(() => {
+  if (inspectionActive.value) return '当前巡检队列'
+  const filter = { bound: '已绑定设备', attention: '仅异常', all: '全部对象' }[objectFilter.value]
+  return ['显示范围=' + filter, objectQuery.value.trim() ? '搜索=' + objectQuery.value.trim() : ''].filter(Boolean).join('；')
+})
+function exportInspectionCsv() {
+  if (!doc.value) return
+  const exportedAt = new Date().toISOString()
+  const csv = createInspectionCsv({
+    sceneName: doc.value.name,
+    scope: inspectionExportScope.value,
+    filter: inspectionExportFilter.value,
+    exportedAt,
+    events: inspectionExportEvents.value,
+  })
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = inspectionCsvFilename(doc.value.name, exportedAt)
+  link.hidden = true
+  document.body.append(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+  inspectionExportMessage.value = '已生成本地 CSV 快照，未写入服务端或确认记录'
+}
 const layerKey = ref('')
 const layerChoice = computed({ get: () => layerKey.value, set: changeLayer })
 const hoverId = ref('')
@@ -831,6 +878,11 @@ onBeforeUnmount(() => {
 
       <section class="dcim-events" :class="{attention:attention.length}" aria-label="越限与数据质量">
         <div class="dcim-event-title"><AlertTriangle /><span>越限与数据质量</span><b>{{ attention.length }}</b></div>
+        <div class="inspection-export">
+          <button title="仅导出当前授权与范围，不代表确认或正式验收" @click="exportInspectionCsv"><Download />导出当前巡检快照</button>
+          <small>当前截面 · CSV</small>
+        </div>
+        <p v-if="inspectionExportMessage" class="inspection-export-message" role="status">{{ inspectionExportMessage }}</p>
         <template v-if="inspectionActive">
           <div v-if="inspectionCurrent && inspectionIssue" class="inspection-panel">
             <div class="inspection-heading">
