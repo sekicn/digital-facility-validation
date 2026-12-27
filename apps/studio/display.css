@@ -739,3 +739,104 @@
     flex: none;
   }
 }
+
+.layer-bar, .layer-bar label, .layer-legend, .layer-bins {
+  display: flex;
+  align-items: center;
+}
+.layer-bar {
+  flex: none;
+  padding: 8px 20px;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  background: #0b202d;
+  border-bottom: 1px solid var(--dcim-line);
+  font-size: var(--display-caption);
+}
+.layer-bar label {
+  gap: 8px;
+  color: #c4dce6;
+  white-space: nowrap;
+  min-width: 0;
+}
+.layer-bar svg {
+  width: 17px;
+  color: var(--dcim-cyan);
+  flex: none;
+}
+.layer-bar select, .layer-bar button {
+  border: 1px solid #356374;
+  background: #081620;
+  color: #e5f6fb;
+  min-height: 35px;
+  margin: 0;
+}
+.layer-bar select {
+  width: min(270px, 30vw);
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.layer-bar button {
+  order: 1;
+  margin-left: auto;
+}
+.layer-legend {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.layer-scope {
+  max-width: 12em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--dcim-cyan);
+}
+.layer-bins {
+  overflow: hidden;
+  border-radius: 4px;
+}
+.layer-bins b {
+  color: #061621;
+  min-width: 2.3em;
+  padding: 3px;
+  text-align: center;
+}
+.layer-missing, .layer-bar small {
+  color: #a6baca;
+}
+.layer-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+}
+.dcim-objects .node .layer-value {
+  max-width: 50%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.layer-selection {
+  display: grid;
+  gap: 6px;
+  padding: 10px 14px;
+  border-block: 1px solid var(--dcim-line);
+  background: #113344;
+  overflow-wrap: anywhere;
+}
+.layer-selection strong {
+  font-size: 1.4em;
+}
+.dcim-main .layer-hover {
+  outline: 2px solid var(--dcim-cyan);
+  outline-offset: -2px;
+}
+@media (max-width: 900px) {
+  .layer-bar { padding: 8px 12px; gap: 6px; }
+  .layer-bar label { flex: 1; }
+  .layer-bar select { flex: 1; min-height: 42px; }
+  .layer-bar button { order: 0; min-height: 42px; padding-inline: 7px; }
+  .layer-legend { width: 100%; gap: 5px 8px; }
+  .layer-bins b { min-width: 1.65em; }
+}

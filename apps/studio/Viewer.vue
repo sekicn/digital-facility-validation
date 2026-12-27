@@ -8,10 +8,11 @@ import './display.css'
 import { disconnectReadings, refreshReadings } from './readings'
 import Canvas from './Canvas.vue'
 import Choice from './Choice.vue'
+import { distribution, isLiveMetric, metricFields, metricLayers, palette, type MetricGroup } from './metric-layer'
 import { buildSpaces } from './spaces'
 import { createStoryPlayback, storyDwellSeconds, type StoryPlaybackState } from './story-playback'
 import {
-  Activity,
+  Activity, Layers,
   CircleCheck, Unplug,
   AlertTriangle,
   Box,
@@ -177,16 +178,59 @@ const listedNodes = computed(() => {
   if (query && objectFilter.value === 'all') nodes.push(...visibleGroups.value)
   return nodes.filter(node => (!query || node.name.toLowerCase().includes(query)) && inGroup(node, groupFilter.value))
 })
-interface MetricEntry {
-  node: Model
-  reading: Reading
-  precision?: number
+const layerKey = ref('')
+const layerChoice = computed({ get: () => layerKey.value, set: changeLayer })
+const hoverId = ref('')
+const layerOrigin = ref<{
+  camera?: Scene['defaultCamera']
+  selected: string
+  space: string
+  query: string
+  filter: typeof objectFilter.value
+  all: boolean
+  open: boolean
+}>()
+const layers = computed(() => doc.value && !props.offline
+  ? metricLayers(boundNodes.value.filter(node => inGroup(node, groupFilter.value)), doc.value, bindingId, readingFor)
+  : [])
+const layer = computed(() => layers.value.find(group => group.key === layerKey.value))
+const scale = computed(() => layer.value && distribution(layer.value))
+const layerReadings = computed<Readings>(() => Object.fromEntries(
+  layer.value?.entries.map(({node, reading}) => [node.id, reading]) ?? [],
+))
+const layerText = computed<Record<string, string>>(() => Object.fromEntries(
+  layer.value?.entries.map(({node, reading, precision}) => [
+    node.id, isLiveMetric(reading)
+      ? [format(reading.value, precision), layer.value?.unit].join(' ').trim()
+      : labels[reading.quality] + ' · —',
+  ]) ?? [],
+))
+function changeLayer(key: string) {
+  hoverId.value = ''
+  if (key && !layerKey.value) {
+    layerOrigin.value = {
+      camera: canvas.value?.currentCamera(), selected: selected.value, space: groupFilter.value,
+      query: objectQuery.value, filter: objectFilter.value, all: showAllObjects.value, open: listOpen.value,
+    }
+    canvas.value?.stopCruise()
+    listOpen.value = true
+  }
+  layerKey.value = key
+  const origin = layerOrigin.value
+  if (!key && origin) {
+    canvas.value?.stopCruise()
+    selected.value = origin.selected
+    groupFilter.value = origin.space
+    objectQuery.value = origin.query
+    objectFilter.value = origin.filter
+    showAllObjects.value = origin.all
+    listOpen.value = origin.open
+    if (origin.camera) canvas.value?.applyView(origin.camera)
+    layerOrigin.value = undefined
+  }
 }
-interface MetricGroup {
-  key: string
-  label: string
-  unit: string
-  entries: MetricEntry[]
+function pickDevice(id: string) {
+  void reveal(id, false, !!layerKey.value)
 }
 const selectedMetricKey = ref('')
 const comparisonGroups = computed(() => {
@@ -195,15 +239,7 @@ const comparisonGroups = computed(() => {
     if (node.kind === 'group' || !bindingId(node) || !inGroup(node, groupFilter.value)) continue
     const card = cardFor(node)
     if (!card) continue
-    const primary = readingFor(node)
-    const fields = [
-      { label: card.label, unit: card.unit, precision: card.precision, reading: primary },
-      ...(card.fields ?? []).map((field, index) => ({
-        ...field,
-        reading: primary.fields?.[index] ?? unavailable(primary.quality === 'live' ? 'no_data' : primary.quality),
-      })),
-    ]
-    for (const field of fields) {
+    for (const field of metricFields(card, readingFor(node))) {
       if (!field.label) continue
       const key = JSON.stringify([field.label, field.unit])
       const group = groups.get(key) ?? { key, label: field.label, unit: field.unit, entries: [] }
@@ -221,9 +257,6 @@ const currentComparison = computed(() => comparisonGroups.value.find(group => gr
 watch(comparisonGroups, groups => {
   if (!groups.some(group => group.key === selectedMetricKey.value)) selectedMetricKey.value = groups[0]?.key ?? ''
 })
-function isLiveMetric(reading: Reading) {
-  return reading.quality === 'live' && typeof reading.value === 'number' && Number.isFinite(reading.value)
-}
 const comparisonLiveCount = computed(() => currentComparison.value?.entries.filter(entry => isLiveMetric(entry.reading)).length ?? 0)
 const comparisonMax = computed(() => Math.max(0, ...(currentComparison.value?.entries ?? []).filter(entry => isLiveMetric(entry.reading)).map(entry => Math.abs(entry.reading.value as number))))
 const rankedComparisonEntries = computed(() => [...(currentComparison.value?.entries ?? [])].sort((a, b) => {
@@ -272,6 +305,8 @@ function selectFromList(node: Model) {
   if (node.kind === 'group') {
     objectQuery.value = ''
     enterSpace(node.id)
+  } else if (layerKey.value) {
+    select(node.id, true)
   } else if (visibleGroups.value.length && !objectQuery.value) {
     reveal(node.id, true)
   } else {
@@ -286,16 +321,17 @@ function select(id: string, focus = false) {
   if (otherNodeIds.value.has(id)) showAllObjects.value = true
   if (focus && !storyActive.value) canvas.value?.locate(id)
 }
-async function reveal(id: string, focus = false) {
+async function reveal(id: string, focus = false, keepScope = false) {
   const node = sceneObjects.value.find(node => node.id === id)
   if (!node) return
-  groupFilter.value = spaces.value.path(id).at(-1)?.id ?? ''
-  if (visibleGroups.value.length) listOpen.value = true
+  if (!keepScope || !inGroup(node, groupFilter.value)) groupFilter.value = spaces.value.path(id).at(-1)?.id ?? ''
+  if (visibleGroups.value.length || keepScope) listOpen.value = true
   if (!listedNodes.value.includes(node)) {
     objectQuery.value = ''
     objectFilter.value = bindingId(node) ? 'bound' : 'all'
   }
   select(id, focus)
+
   await nextTick()
   const list = objectList.value
   const row = list?.querySelector<HTMLElement>('.node[aria-pressed="true"]:not([data-kind="group"])')
@@ -355,6 +391,7 @@ function goStory(index: number) {
   storyPlayback.go(index)
 }
 function startStory() {
+  if (layerKey.value) changeLayer('')
   const origin = canvas.value?.currentCamera()
   if (!origin || storyBookmarks.value.length < 2) return
   storyOrigin.value = origin
@@ -384,6 +421,11 @@ function viewerKeys(event: KeyboardEvent) {
     event.stopImmediatePropagation()
     if (event.key === 'Escape') endStory()
     else goStory(storyIndex.value + (event.key === 'ArrowRight' ? 1 : -1))
+    return
+  }
+  if (event.key === 'Escape' && layerKey.value) {
+    changeLayer('')
+    event.preventDefault()
     return
   }
   if (event.key === 'Escape') {
@@ -527,6 +569,31 @@ onBeforeUnmount(() => {
       <div data-metric="live"><span><Activity/>主读数实时</span><strong>{{ summary.live }}</strong><small>按新鲜度统计，可含异常</small></div>
     </section>
 
+    <section v-if="!offline && !storyActive" class="layer-bar" aria-label="实时数据专题">
+      <label><Layers />专题图层
+        <select aria-label="专题图层" v-model="layerChoice" :disabled="!layers.length && !layerKey">
+          <option value="">普通总览</option>
+          <option v-if="layerKey && !layer" :value="layerKey" disabled>当前空间无此指标</option>
+          <option v-for="group in layers" :key="group.key" :value="group.key">{{ group.label }}</option>
+        </select>
+      </label>
+      <button v-if="layerKey" @click="changeLayer('')">退出专题</button>
+      <div v-if="layer && scale" class="layer-legend">
+        <span class="layer-scope">{{ trail.at(-1)?.name ?? '全部空间' }}</span>
+        <span>实时 {{ scale.live }} / {{ layer.entries.length }}</span>
+        <template v-if="scale.min !== scale.max">
+          <span>低 {{ scale.min }}</span>
+          <span class="layer-bins" aria-label="从低到高等距分段，数字为设备数">
+            <b v-for="(color, index) in palette" :key="color" :style="{background: color}">{{ scale.counts[index] }}</b>
+          </span>
+          <span>{{ scale.max }} {{ layer.unit }} 高</span>
+        </template>
+        <span v-else-if="scale.min !== null" :style="{color:palette[2]}">{{ scale.live === 1 ? '单点' : '同值' }} {{ scale.min }} {{ layer.unit }}</span>
+        <span v-else>暂无实时数值</span>
+        <span v-if="scale.live < layer.entries.length" class="layer-missing">灰色 · 非实时 {{ layer.entries.length - scale.live }}</span>
+      </div>
+      <small v-else-if="!layers.length">当前空间暂无数值指标</small>
+    </section>
     <main class="viewer dcim-main" :style="{ background: doc.environment?.background ?? '#050e17' }">
       <Canvas
         ref="canvas"
@@ -539,11 +606,14 @@ onBeforeUnmount(() => {
         :selected="selected"
         :prefix="offline ? 'release/models/' : '/api/' + prefix + 'models/'"
         :asset-suffix="offline ? '.glb' : ''"
-        :readings="displayed"
-        :captions="captions"
+        :readings="layerKey ? layerReadings : displayed"
+        :captions="layerKey ? layerText : captions"
+        :layer-colors="layerKey ? scale?.colors ?? {} : undefined"
+        :hover-id="hoverId"
+        @hover="hoverId = $event"
         :story-active="storyActive"
         presentation
-        @pick="reveal($event)"
+        @pick="pickDevice"
         @interact="showHint = false"
       >
         <button :disabled="storyBookmarks.length < 2" :title="storyBookmarks.length < 2 ? '至少保存两个相机书签后开始汇报' : '按保存顺序自动汇报，Esc 结束'" @click="startStory"><Presentation />汇报演示</button>
@@ -595,6 +665,9 @@ onBeforeUnmount(() => {
           <button
             class="node"
             :data-node-id="node.id"
+            :class="{ 'layer-hover': layerKey && hoverId === node.id }"
+            @pointerenter="$event.pointerType === 'mouse' && layerKey && (hoverId = node.id)"
+            @pointerleave="hoverId = ''"
             :data-kind="node.kind"
             :aria-pressed="node.kind==='group' ? groupFilter===node.id : selected === node.id"
             @click="selectFromList(node)"
@@ -602,9 +675,11 @@ onBeforeUnmount(() => {
             @keydown="nodeKeys($event, node.id)"
           >
             <Folder v-if="node.kind==='group'" class="node-group-icon" />
+            <span v-else-if="layerKey" class="layer-dot" :style="{ background: scale?.colors[node.id] }" />
             <span v-else class="dcim-node-marker" :class="(alertsByNode.get(node.id)?.value ?? readingFor(node)).status" :data-quality="(alertsByNode.get(node.id)?.value ?? readingFor(node)).quality" />
             <span class="node-label">{{ node.name }}<small v-if="groupPath(node)" class="node-path">{{ groupPath(node) }}</small></span>
             <small v-if="node.kind==='group'">分组</small>
+            <small v-else-if="layerKey" class="layer-value" :style="{color:scale?.colors[node.id]}">{{ layerText[node.id] ?? '无此指标' }}</small>
             <small v-else>{{ alertsByNode.has(node.id) ? '异常' : labels[readingFor(node).quality] }}</small>
           </button>
           </template>
@@ -619,6 +694,10 @@ onBeforeUnmount(() => {
       <aside class="viewer-details dcim-detail" aria-label="设备详情">
         <div class="dcim-detail-kicker">对象详情 <span :class="reading.status">主指标 · {{ statusLabel(reading) }}</span></div>
         <h2><Box />{{ item?.name || '对象详情' }}</h2>
+        <div v-if="layer && item" class="layer-selection">
+          <span>{{ layer.label }}</span>
+          <strong :style="{color:scale?.colors[item.id]}">{{ layerText[item.id] ?? '无此指标' }}</strong>
+        </div>
         <p v-if="!item" class="dcim-empty">此空间暂无可选对象</p>
         <article v-else :class="reading.status">
           <h3 v-if="card?.title && card.title !== item?.name">{{ card.title }}</h3>

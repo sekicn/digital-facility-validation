@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import Ajv from 'ajv'
 import { viewerScene } from '../../packages/scene-contract/visibility.ts'
+import { metricSources } from './metric-sources.mjs'
 import { binding } from '../../packages/scene-contract/index.ts'
 import { hash, fail, openStore } from './store.mjs'
 import {approved,createScheduler} from './telemetry.mjs'
@@ -397,6 +398,7 @@ export async function createApp(env = process.env) {
    const {name,revision,sceneId,nodes,bindings,defaultCamera,cameraBookmarks,environment}=scene
    return {name,revision,sceneId,nodes,defaultCamera,cameraBookmarks,environment,sceneVersionId,
     test:!!store.source&&bindings.some(b=>b.sourceVersion===store.source),
+    metricSources:metricSources(bindings),
     cards:cards ? Object.fromEntries(bindings.map(({id}) => [id, cards[id]])) : store.publicCards(scene)}
   }
   function sse(res,id,scene,until){

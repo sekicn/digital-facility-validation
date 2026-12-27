@@ -38,10 +38,13 @@ const props = defineProps<{
   readings?: Readings
   presentation?:boolean
   captions?: Record<string, string>
+  layerColors?: Record<string, string>
+  hoverId?: string
   storyActive?:boolean
 }>()
 const emit = defineEmits<{
   pick: [id: string, additive?: boolean]
+  hover: [id: string]
   surface:[id:string,point:Model['position']]
   failure:[message:string]
   move: [value: Partial<Model>]
@@ -102,15 +105,25 @@ const callouts = computed(() => {
   const topGuard = (hostBox && toolbarBox && toolbarBox.top >= hostBox.top
     ? toolbarBox.bottom - hostBox.top + 26
     : 24) + gap * .48
+  // Compare projected label centres, since the toolbar can flip a label below its pin.
+  const labelHeight = gap * .58
+  const labelCentre = (y: number, below: boolean) => y + (below ? 1 : -1) * (21 + labelHeight / 2)
   const result: {node: Model; x:number; y:number; below:boolean}[] = []
   const candidates = props.nodes.filter(node =>
-    pins.value.has(node.id) && node.kind !== 'group' &&
+    pins.value.has(node.id) && node.kind !== 'group' && (!props.layerColors || readings[node.id]) &&
     (node.id === props.selected || node.kind === 'hotspot' || readings[node.id]?.quality !== 'unmapped')
   )
   for (const node of candidates.sort((a,b) => priority(a) - priority(b))) {
     const [x, y] = pins.value.get(node.id)!
-    const below = y < topGuard && (node.id === props.selected || ['critical', 'warning'].includes(readings[node.id]?.status ?? ''))
-    if ((y < topGuard && !below) || x < gap/2 || x > width-gap/2 || result.some(pin => Math.abs(pin.x-x) < gap && Math.abs(pin.y-y) < gap*.58)) continue
+    if (x < gap/2 || x > width-gap/2) continue
+    let below = y < topGuard
+    if (below && !props.layerColors && node.id !== props.selected &&
+        !['critical', 'warning'].includes(readings[node.id]?.status ?? '')) continue
+    const overlaps = () => result.some(pin => Math.abs(pin.x - x) < gap &&
+      Math.abs(labelCentre(pin.y, pin.below) - labelCentre(y, below)) < labelHeight)
+    if (props.layerColors && !below && overlaps()) below = true
+    if (below && props.layerColors && y + 21 + labelHeight > (hostBox?.height ?? 0) - 36) continue
+    if (overlaps()) continue
     result.push({node,x,y,below})
     if (result.length === 5) break
   }
@@ -191,16 +204,34 @@ async function retryFailedAssets(){
  }
  retrying.value=false
 }
+let hoverFrame = 0
+function hoverModel(event: PointerEvent) {
+  if (!props.layerColors || event.buttons || event.pointerType !== 'mouse' || hoverFrame) return
+  hoverFrame = requestAnimationFrame(() => {
+    hoverFrame = 0
+    const id = engine?.objectAt(event)
+    emit('hover', id && props.layerColors?.[id] ? id : '')
+  })
+}
+function clearHover() {
+  cancelAnimationFrame(hoverFrame)
+  hoverFrame = 0
+  emit('hover', '')
+}
+function showSelection() {
+  engine?.select(props.layerColors && props.hoverId ? [props.hoverId] : selectionIds.value)
+}
+watch(() => props.hoverId, showSelection)
 function sync() {
   recount()
   engine?.sync(props.nodes)
-  engine?.select(selectionIds.value)
+  showSelection()
   engine?.environment(props.environment)
   gizmo?.select(props.locked||props.placing||!props.mode||multiple.value?'':props.selected,props.mode??'select',snap.value)
 }
 watch(() => [props.nodes, props.selected, props.selection, props.mode, snap.value,props.environment,props.locked,props.placing], sync, { deep: true })
 watch(
-  () => [count.value, props.readings, props.selected, props.selection],
+  () => [count.value, props.readings, props.layerColors, props.selected, props.selection],
   () => {
     const entries = Object.entries(props.readings ?? {})
     // Keep unconfigured models in the list and preserve explicit hotspots.
@@ -208,8 +239,12 @@ watch(
     const visible = entries.length > 8
       ? entries.filter(([id, reading]) => reading.quality !== 'unmapped' || id === props.selected || hotspots.has(id))
       : entries
+    for (const id of hotspots) {
+      if (props.layerColors && !props.layerColors[id]) engine?.mark(id, 0x7891a5)
+    }
     for (const [id, r] of visible) {
-      engine?.mark(id, signalColor(r))
+      const color = props.layerColors?.[id]
+      engine?.mark(id, color ? parseInt(color.slice(1), 16) : signalColor(r))
     }
     engine?.density(visible.map(([id,reading])=>({id,attention:reading.quality!=='live'||reading.status!=='normal',distance:0})))
   },
@@ -255,6 +290,7 @@ onMounted(async () => {
   }
 })
 onBeforeUnmount(() => {
+  cancelAnimationFrame(hoverFrame)
   motionQuery.removeEventListener('change', motionChanged)
   unmountToolbar()
   gizmo?.dispose()
@@ -352,10 +388,11 @@ defineExpose({ focus, locate, stopCruise, currentCamera, applyView: (state: Scen
     @keydown.once="emit('interact')"
     @click.once="emit('interact')"
   >
-    <div class="render" ref="host" @pointerdown="stopCruise" @wheel.passive="stopCruise" />
+    <div class="render" ref="host" @pointermove="hoverModel" @pointerleave="clearHover" @pointerdown="stopCruise" @wheel.passive="stopCruise" />
     <template v-if="presentation && !problem">
       <button v-for="{node,x,y,below} of callouts" :key="node.id"
-        class="model-tag" :class="{below}" :style="{left:x+'px',top:y+'px'}" :aria-pressed="selected===node.id"
+        class="model-tag" :class="{below, 'layer-hover': hoverId===node.id}" :style="{left:x+'px',top:y+'px','--signal':layerColors?.[node.id]}"
+        @pointerenter="$event.pointerType === 'mouse' && layerColors && emit('hover', node.id)" @pointerleave="clearHover" :aria-pressed="selected===node.id"
         :data-status="readings?.[node.id]?.status" :data-quality="readings?.[node.id]?.quality"
         @click="stopCruise();emit('pick',node.id)">
         <span>{{node.name}}</span>

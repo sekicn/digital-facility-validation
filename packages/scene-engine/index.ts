@@ -496,6 +496,7 @@ export function createEngine(
     return {...candidate,distance:position.distanceTo(camera.position)}
    })
    const visible=presentation?selectDenseLabels(positioned,selected):new Set(markers.keys())
+   if (selected && !positioned.some(item => item.id === selected)) visible.delete(selected)
    visibleLabels=0
    visibleAttention=0
    for(const [id,marker] of markers){
@@ -596,6 +597,7 @@ export function createEngine(
     draw,
     sync,
     select,
+    objectAt: (event: MouseEvent) => hit(event),
     focus,fit,environment,
     reset,
     applyCamera,
