@@ -64,8 +64,9 @@ const callouts = computed(() => {
   const priority = (node: Model) => {
     if (node.id === props.selected) return 0
     const value = readings[node.id]
-    if (value?.status === 'critical' || value?.status === 'warning') return 1
-    return value?.quality === 'live' ? 2 : 3
+    if (value?.status === 'critical') return 1
+    if (value?.status === 'warning') return 2
+    return value?.quality === 'live' ? 3 : 4
   }
   const width = host.value?.clientWidth ?? 0
   const gap = Math.min(230, Math.max(112, width * .075))

@@ -93,6 +93,9 @@ function issueFor(value: Reading, field?: { label: string; unit: string; precisi
     cause: [eventLabel(value), value.reason].filter(Boolean).join(' · '),
   }
 }
+function issuePriority(issue: ReturnType<typeof issueFor>) {
+  return issue.value.status === 'critical' ? 2 : issue.value.status === 'warning' ? 1 : 0
+}
 const attention = computed(() => {
   const events = boundNodes.value.flatMap(node => {
     const primary = readingFor(node)
@@ -102,11 +105,9 @@ const attention = computed(() => {
       const value = primary.fields?.[index] ?? (primary.quality === 'live' ? unavailable('no_data') : undefined)
       if (value && needsAttention(value)) issues.push(issueFor(value, field))
     }
-    return issues.length ? [{ node, issues }] : []
+    return issues.length ? [{ node, issues: issues.sort((a, b) => issuePriority(b) - issuePriority(a)) }] : []
   })
-  return events.sort((a, b) =>
-    Number(b.issues.some(issue => issue.value.status === 'critical')) -
-    Number(a.issues.some(issue => issue.value.status === 'critical')))
+  return events.sort((a, b) => issuePriority(b.issues[0]) - issuePriority(a.issues[0]))
 })
 const alertsByNode = computed(() => new Map(attention.value.map(event => [event.node.id, event.issues[0]])))
 const listedNodes = computed(() => [
