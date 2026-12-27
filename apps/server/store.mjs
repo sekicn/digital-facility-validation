@@ -8,6 +8,7 @@ import {archive} from './archives.mjs'
 import {ancestors} from '../../packages/scene-engine/tree.ts'
 import Ajv from 'ajv'
 import { schema, initialScene, migrateScene } from '../../packages/scene-contract/index.ts'
+import { viewerScene } from '../../packages/scene-contract/visibility.ts'
 import { compileProject, parseProjectDocument } from '../../packages/project-contract/index.ts'
 
 export const hash = (data) => createHash('sha256').update(data).digest('hex')
@@ -48,8 +49,8 @@ export function openStore(dir, endpoint) {
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000')
   const version = db.prepare('PRAGMA user_version').get().user_version
-  if(version>10)throw Error('数据库版本不兼容，请升级平台')
-  for(let i=version+1;i<=10;i++){
+  if(version>11)throw Error('数据库版本不兼容，请升级平台')
+  for(let i=version+1;i<=11;i++){
    db.exec(readFileSync(new URL('./migrations/'+String(i).padStart(3,'0')+'.sql',import.meta.url),'utf8'))
   }
   const get = (sql, ...params) => db.prepare(sql).get(...params)
@@ -525,7 +526,7 @@ export function openStore(dir, endpoint) {
     }
   }
   function validWorkAudience(audience) {
-    if (!audience || typeof audience !== 'object' || Array.isArray(audience) || Object.keys(audience).some(key => !['scenes', 'devices'].includes(key)))
+    if (!audience || typeof audience !== 'object' || Array.isArray(audience) || Object.keys(audience).some(key => !['scenes', 'devices', 'fields'].includes(key)))
       fail(400, '受众映射无效')
     const resources = workResources()
     const publicIds = new Set()
@@ -541,6 +542,21 @@ export function openStore(dir, endpoint) {
         if (publicIds.has(publicId)) fail(400, '公开引用不得重复')
         publicIds.add(publicId)
         result[kind][internal] = publicId
+      }
+    }
+    if (audience.fields !== undefined) {
+      if (!audience.fields || typeof audience.fields !== 'object' || Array.isArray(audience.fields)) fail(400, '字段授权无效')
+      result.fields = {}
+      for (const [deviceId, fields] of Object.entries(audience.fields)) {
+        if (!Object.hasOwn(result.devices, deviceId) || !Array.isArray(fields) || fields.length < 1 || fields.length > 13)
+          fail(400, '字段授权必须属于受众设备且为 1–13 项')
+        const seen = new Set()
+        for (const field of fields) {
+          if (field !== 'value' && !/^field-(?:[0-9]|1[01])$/.test(field)) fail(400, '字段授权只允许 value 或 field-0…field-11')
+          if (seen.has(field)) fail(400, '字段授权不得重复')
+          seen.add(field)
+        }
+        result.fields[deviceId] = [...seen]
       }
     }
     return result
@@ -565,6 +581,7 @@ export function openStore(dir, endpoint) {
       }
       run('INSERT INTO work_releases(id,work,owner,revision,document,digest,expires,revoked,created) VALUES (?,?,?,?,?,?,?,0,?)',
         id, workId, owner, expected, JSON.stringify(publicDocument), digest, expires, Date.now())
+      createWorkRuntime(id, document, access)
       db.exec('COMMIT')
       return { id, revision: expected, document: publicDocument }
     } catch (error) {
@@ -625,9 +642,183 @@ export function openStore(dir, endpoint) {
       throw error
     }
   }
+  function createWorkRuntime(releaseId, document, access) {
+    if (!access.fields) return
+    const sceneIds = [...new Set(document.page.widgets.map(widget => widget.sceneRef).filter(Boolean))]
+    const assets = new Map()
+    const deviceIds = new Set()
+    let assetCount = 0
+    function grant(kind, parent, internalId, publicId, version = null) {
+      run('INSERT INTO work_release_resources(release,kind,parent,internal_id,public_id,version) VALUES (?,?,?,?,?,?)',
+        releaseId, kind, parent, internalId, publicId, version)
+    }
+    for (const sceneId of sceneIds) {
+      const scene = draft(sceneId)
+      const version = snapshot(scene, '作品运行数据')
+      const view = viewerScene(scene)
+      const publicSceneId = access.scenes[sceneId]
+      grant('scene', '', sceneId, publicSceneId, version)
+      const lookup = new Map(view.nodes.map(node => [node.id, node]))
+      const bindingId = node => node.bindingId ?? (node.inherit && node.parentId ? lookup.get(node.parentId)?.bindingId : null)
+      for (const binding of view.bindings) {
+        const deviceId = binding.deviceInstanceId
+        const publicDeviceId = access.devices[deviceId]
+        const fields = access.fields[deviceId]
+        if (!publicDeviceId || !fields) continue
+        const models = view.nodes.filter(node => bindingId(node) === binding.id && node.assetVersionId)
+        if (!models.length) continue
+        deviceIds.add(deviceId)
+        grant('device', sceneId, deviceId, publicDeviceId, binding.id)
+        for (const [index, field] of fields.entries()) {
+          if (field === 'value') {
+            if (!binding.fieldPath) fail(400, '主字段未配置')
+          } else {
+            const fieldIndex = Number(field.slice(6))
+            if (!binding.fields?.[fieldIndex]) fail(400, '授权字段不存在：' + field)
+          }
+          grant('field', deviceId, field, 'metric-' + (index + 1), binding.id)
+        }
+        for (const node of models) {
+          if (!assets.has(node.assetVersionId)) {
+            const publicAssetId = 'asset-' + (++assetCount)
+            assets.set(node.assetVersionId, publicAssetId)
+            grant('asset', sceneId, node.assetVersionId, publicAssetId, version)
+          }
+        }
+      }
+    }
+    for (const deviceId of Object.keys(access.fields)) if (!deviceIds.has(deviceId)) fail(400, '设备没有可见模型或有效字段授权')
+  }
+  function runtimeRows(releaseId, kind) {
+    workRelease(releaseId)
+    return all('SELECT * FROM work_release_resources WHERE release=? AND kind=? ORDER BY rowid', releaseId, kind)
+  }
+  function workReleaseSceneView(releaseId) {
+    const scenes = runtimeRows(releaseId, 'scene')
+    if (!scenes.length) fail(403, '此发布未登记场景运行授权')
+    const devices = runtimeRows(releaseId, 'device')
+    const assets = runtimeRows(releaseId, 'asset')
+    const fields = runtimeRows(releaseId, 'field')
+    const assetRefs = Object.fromEntries(assets.map(row => [row.internal_id, row.public_id]))
+    const cards = {}
+    const publicScenes = []
+    for (const sceneRow of scenes) {
+      const scene = JSON.parse(get('SELECT document FROM versions WHERE id=?', sceneRow.version).document)
+      const view = viewerScene(scene)
+      const lookup = new Map(view.nodes.map(node => [node.id, node]))
+      const bindingId = node => node.bindingId ?? (node.inherit && node.parentId ? lookup.get(node.parentId)?.bindingId : null)
+      const publicCardsForScene = publicCards(view)
+      const nodes = []
+      for (const device of devices.filter(row => row.parent === sceneRow.internal_id)) {
+        const binding = view.bindings.find(item => item.id === device.version)
+        if (!binding) continue
+        const models = view.nodes.filter(node => bindingId(node) === binding.id && node.assetVersionId)
+        for (const [index, node] of models.entries()) {
+          nodes.push({
+            id: 'node-' + (nodes.length + 1),
+            deviceRef: device.public_id,
+            assetRef: assetRefs[node.assetVersionId],
+            kind: node.kind ?? 'model',
+            position: node.position,
+            rotationRadiansXYZ: node.rotationRadiansXYZ,
+            scale: node.scale,
+          })
+        }
+        const card = publicCardsForScene[binding.id]
+        const granted = fields.filter(field => field.parent === device.internal_id)
+        const main = granted.find(field => field.internal_id === 'value')
+        cards[device.public_id] = {
+          title: card?.title ?? device.public_id,
+          displayAlias: card?.displayAlias ?? device.public_id,
+          label: main ? card?.label ?? '' : '',
+          unit: main ? card?.unit ?? '' : '',
+          precision: main ? card?.precision : undefined,
+          metricRef: main?.public_id,
+          fields: granted.filter(field => field.internal_id !== 'value').map(field => {
+            const definition = binding.fields[Number(field.internal_id.slice(6))]
+            return { id: field.public_id, label: definition.label, unit: definition.unit, precision: definition.precision }
+          }),
+        }
+      }
+      publicScenes.push({ id: sceneRow.public_id, nodes })
+    }
+    return { scenes: publicScenes, cards, assets: assets.map(row => ({ id: row.public_id })) }
+  }
+  function workReleaseAsset(releaseId, publicId) {
+    workRelease(releaseId)
+    const row = get("SELECT internal_id FROM work_release_resources WHERE release=? AND kind='asset' AND public_id=?", releaseId, publicId)
+    if (!row) fail(403, '模型不属于此作品发布')
+    return row.internal_id
+  }
+  function publicReading(reading) {
+    return {
+      quality: reading.quality,
+      status: reading.status,
+      value: reading.value,
+      validUntil: reading.validUntil,
+      observedAt: reading.observedAt,
+      receivedAt: reading.receivedAt,
+      sourceSequence: reading.sourceSequence,
+      reason: '',
+    }
+  }
+  async function workReleaseTelemetry(releaseId, snapshot) {
+    const deviceRows = runtimeRows(releaseId, 'device')
+    if (!deviceRows.length) fail(403, '此发布未登记读数授权')
+    const fieldRows = runtimeRows(releaseId, 'field')
+    const bindings = []
+    const nodes = []
+    const permissions = {}
+    const seen = new Set()
+    for (const device of deviceRows) {
+      if (seen.has(device.public_id)) continue
+      seen.add(device.public_id)
+      const sceneRow = get("SELECT version FROM work_release_resources WHERE release=? AND kind='scene' AND internal_id=?", releaseId, device.parent)
+      const scene = JSON.parse(get('SELECT document FROM versions WHERE id=?', sceneRow.version).document)
+      const binding = scene.bindings.find(item => item.id === device.version)
+      if (!binding) fail(403, '设备授权版本不可用')
+      const granted = fieldRows.filter(field => field.parent === device.internal_id)
+      const main = granted.find(field => field.internal_id === 'value')
+      const additional = granted.filter(field => field.internal_id !== 'value')
+      bindings.push({
+        ...binding,
+        fieldPath: main ? binding.fieldPath : '',
+        label: main ? binding.label : '',
+        unit: main ? binding.unit : '',
+        rules: [],
+        fields: additional.map(field => binding.fields[Number(field.internal_id.slice(6))]),
+      })
+      nodes.push({ id: device.public_id, bindingId: binding.id })
+      permissions[device.public_id] = {
+        metricRef: main?.public_id,
+        fields: additional.map(field => ({
+          id: field.public_id,
+          ...binding.fields[Number(field.internal_id.slice(6))],
+        })),
+      }
+    }
+    const sceneRow = get("SELECT version FROM work_release_resources WHERE release=? AND kind='scene' LIMIT 1", releaseId)
+    const scene = JSON.parse(get('SELECT document FROM versions WHERE id=?', sceneRow.version).document)
+    const readings = await snapshot({ ...scene, nodes, bindings })
+    return Object.fromEntries(Object.entries(readings).map(([id, reading]) => {
+      const permission = permissions[id]
+      return [id, {
+        ...publicReading(reading),
+        ...(permission.metricRef ? { metricRef: permission.metricRef } : {}),
+        fields: permission.fields.map((field, index) => ({
+          id: field.id,
+          label: field.label,
+          unit: field.unit,
+          precision: field.precision,
+          ...publicReading(reading.fields?.[index] ?? { quality: 'no_data', status: 'unknown', value: null }),
+        })),
+      }]
+    }))
+  }
   return {
     check,source,publicCards,
     createWork,readWork,saveWork,publishWork,workRelease,revokeWorkRelease,previewWork,copyWork,
+    workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,
     auditLogs(limit=200){

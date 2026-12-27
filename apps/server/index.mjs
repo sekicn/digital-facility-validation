@@ -492,6 +492,9 @@ export async function createApp(env = process.env) {
         store.workRelease(req.params.id)
       })
       api.get('/manifest', async req => store.workRelease(req.params.id).document)
+      api.get('/scene', async req => store.workReleaseSceneView(req.params.id))
+      api.get('/models/:asset', async (req, res) => model(store.workReleaseAsset(req.params.id, req.params.asset), res))
+      api.get('/telemetry', async req => store.workReleaseTelemetry(req.params.id, hub.snapshot))
     },
     { prefix: '/api/work-releases/:id' },
   )
