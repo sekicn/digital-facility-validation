@@ -73,16 +73,25 @@ async function fixture(t, { args = [], mapped = false } = {}) {
     assert.equal(response.status(), 200)
     return response.json()
   }
-  return { base, newPage, login, workspace, streams, getTelemetryRequests: () => telemetryRequests }
+  return { base, newPage, login, workspace, streams, upstream, testKey, getTelemetryRequests: () => telemetryRequests }
 }
 
-async function createMappedRelease(page, base, readWorkspace) {
+async function createMappedRelease(page, base, readWorkspace, withStatic = false) {
   const upload = await page.request.post(base + '/api/manage/assets?name=vessel.glb', {
     headers: { 'X-Studio': '1', 'Content-Type': 'model/gltf-binary' },
     data: readFileSync('packages/test-fixtures/vessel.glb'),
   })
   assert.equal(upload.status(), 200, await upload.text())
   const asset = (await upload.json()).id
+  let staticAsset
+  if (withStatic) {
+    const secondary = await page.request.post(base + '/api/manage/assets?name=配电柜.glb', {
+      headers: { 'X-Studio': '1', 'Content-Type': 'model/gltf-binary' },
+      data: readFileSync('packages/test-fixtures/配电柜.glb'),
+    })
+    assert.equal(secondary.status(), 200)
+    staticAsset = (await secondary.json()).id
+  }
   const workspace = await readWorkspace(page)
   const draft = workspace.draft
   const bindingId = randomUUID()
@@ -97,6 +106,15 @@ async function createMappedRelease(page, base, readWorkspace) {
       scale: [1, 1, 1],
     },
   ]
+  if (staticAsset) draft.nodes.push({
+    id: randomUUID(),
+    assetVersionId: staticAsset,
+    name: '静态配电柜',
+    bindingId: null,
+    position: [3, 0, 0],
+    rotationRadiansXYZ: [0, 0, 0],
+    scale: [1, 1, 1],
+  })
   draft.bindings = [
     {
       id: bindingId,
@@ -127,7 +145,7 @@ async function createMappedRelease(page, base, readWorkspace) {
   })
   assert.equal(published.status(), 200, await published.text())
   const { id, token } = await published.json()
-  return { asset, link: base + '/?view=' + id + '#' + token }
+  return { asset, staticAsset, link: base + '/?view=' + id + '#' + token }
 }
 
 async function openViewer(newPage, link, expectModel = true) {
@@ -165,7 +183,7 @@ async function switchScene(page, name) {
 }
 
 function failureCount(text) {
-  return Number(text.match(/失败 (\d+)/)?.[1])
+  return Number(text.match(/失败 (\d+)/)?.[1] ?? 0)
 }
 
 let engineBundle
@@ -285,6 +303,10 @@ test('AC-21 同一 assetVersionId 的多个失败实例只计一个失败资产'
   await page.locator('.problem').filter({ hasText: '无法载入' }).waitFor()
   await settle(page)
   assert.equal(failureCount(await page.locator('footer').innerText()), 1)
+  await page.unroute('**/api/manage/assets/' + asset)
+  await button(page, '重试失败模型').click()
+  await page.locator('footer[data-asset-state=ready]').filter({ hasText: '已载入 2 / 2' }).waitFor()
+  assert.equal(failureCount(await page.locator('footer').innerText()), 0)
 })
 
 test('AC-21 移除失败资产后 sync 将失败计数重算为零', { timeout: 60000 }, async (t) => {
@@ -307,6 +329,114 @@ test('AC-21 移除失败资产后 sync 将失败计数重算为零', { timeout: 
   await page.locator('.tree-row .node').waitFor({ state: 'detached' })
   await settle(page)
   assert.equal(failureCount(await page.locator('footer').innerText()), 0)
+})
+
+test('PE19 加载中、部分资产失败、实时告警与定点重试恢复', { timeout: 60000 }, async (t) => {
+  const f = await fixture(t, { mapped: true })
+  const editor = await f.login()
+  const { link, asset } = await createMappedRelease(editor, f.base, f.workspace, true)
+  await editor.close()
+  const viewer = await f.newPage()
+  viewer.setDefaultTimeout(12000)
+  await viewer.setViewportSize({ width: 1440, height: 900 })
+  const writes = []
+  viewer.on('request', request => {
+    if (request.url().includes('/api/') && !['GET', 'HEAD'].includes(request.method())) writes.push(request.url())
+  })
+  await viewer.route('**/api/releases/*/models/' + asset, async route => {
+    await delay(1200)
+    await route.fulfill({ status: 500, contentType: 'text/plain', body: 'temporary model failure' })
+  })
+  await viewer.goto(link)
+  await viewer.locator('.quality[data-quality=live]').waitFor()
+  await viewer.locator('.asset-status[data-state=loading]').waitFor()
+  await viewer.locator('.asset-status[data-state=partial]').waitFor()
+  await viewer.locator('footer').filter({ hasText: '已载入 1 / 2' }).waitFor()
+  assert.equal(failureCount(await viewer.locator('footer').innerText()), 1)
+  assert.equal(await viewer.locator('.dcim-detail .reading').innerText(), '24.1 °C')
+  const failureText = await viewer.locator('.asset-status').innerText()
+  assert.match(failureText, /部分模型[\s\S]*实时读数和告警[\s\S]*重试/)
+  assert.doesNotMatch(failureText, /https?:|\/api\//)
+  await shot(viewer, 'pe19-asset-partial-failure-1440')
+  const changed = await fetch(f.upstream.url + '/__test__/devices/A', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + f.testKey }, body: JSON.stringify({ temperature: 39.5 }),
+  })
+  assert.equal(changed.status, 200)
+  await viewer.locator('.dcim-detail .reading').filter({ hasText: '39.5' }).waitFor()
+  assert.equal(await viewer.locator('.quality').getAttribute('data-quality'), 'live')
+  await viewer.locator('.dcim-event-list button').filter({ hasText: '实时储罐' }).waitFor()
+  const restored = await fetch(f.upstream.url + '/__test__/devices/A', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + f.testKey }, body: JSON.stringify({ temperature: 24.1 }),
+  })
+  assert.equal(restored.status, 200)
+  await viewer.locator('.dcim-detail .reading').filter({ hasText: '24.1' }).waitFor()
+  const writesBeforeRetry = writes.length
+  await viewer.unroute('**/api/releases/*/models/' + asset)
+  await button(viewer, '重试失败模型').click()
+  await viewer.locator('footer[data-asset-state=ready]').filter({ hasText: '已载入 2 / 2' }).waitFor()
+  assert.doesNotMatch(await viewer.locator('.diagnostics-toggle').innerText(), /失败/)
+  assert.equal(await viewer.locator('.problem').count(), 0)
+  assert.equal(await viewer.locator('.dcim-detail h2').innerText(), '实时储罐')
+  assert.equal(writes.length, writesBeforeRetry, '重试不得产生新的写请求')
+  await shot(viewer, 'pe19-asset-recovered-1440')
+  await viewer.close()
+})
+
+test('PE19 390 全部模型失败仍可使用合法列表，恢复后无横向溢出', { timeout: 60000 }, async (t) => {
+  const f = await fixture(t, { mapped: true })
+  const editor = await f.login()
+  const { link } = await createMappedRelease(editor, f.base, f.workspace, true)
+  await editor.close()
+  const viewer = await f.newPage()
+  viewer.setDefaultTimeout(12000)
+  await viewer.setViewportSize({ width: 390, height: 844 })
+  await viewer.route('**/api/releases/*/models/*', route => route.fulfill({ status: 500, body: 'all models unavailable' }))
+  await viewer.goto(link)
+  await viewer.locator('.asset-status[data-state=failed]').waitFor()
+  await viewer.locator('footer').filter({ hasText: '已载入 0 / 2' }).waitFor()
+  await viewer.locator('.quality[data-quality=live]').waitFor()
+  assert.equal(await viewer.locator('.reading').innerText(), '24.1 °C')
+  assert.equal(await viewer.locator('.quality').getAttribute('data-quality'), 'live')
+  assert.equal(await viewer.evaluate(() => document.body.scrollWidth), 390)
+  assert.ok(await viewer.locator('.asset-status').evaluate(element => element.getBoundingClientRect().width >= 320), '390 失败提示应保持可读宽度')
+  await shot(viewer, 'pe19-asset-all-failed-390')
+  await viewer.unroute('**/api/releases/*/models/*')
+  await button(viewer, '重试失败模型').click()
+  await viewer.locator('footer[data-asset-state=ready]').filter({ hasText: '已载入 2 / 2' }).waitFor()
+  assert.doesNotMatch(await viewer.locator('.diagnostics-toggle').innerText(), /失败/)
+  await shot(viewer, 'pe19-asset-recovered-390')
+  await viewer.close()
+})
+
+test('PE19 资产重试保留编辑草稿和选中对象', { timeout: 60000 }, async (t) => {
+  const f = await fixture(t)
+  const page = await f.login()
+  await page.getByLabel('导入模型').setInputFiles('packages/test-fixtures/vessel.glb')
+  await page.getByTitle('加入场景 · vessel.glb').click()
+  await button(page, '保存').click()
+  await page.getByText(/已保存 · r/).waitFor()
+  const { draft } = await f.workspace(page)
+  const asset = draft.nodes[0].assetVersionId
+  let writes = 0
+  await page.route('**/api/manage/draft', route => { writes++; return route.abort() })
+  await page.getByLabel('场景名', { exact: true }).fill('PE19 未保存编辑草稿')
+  await page.getByText('保存失败', { exact: true }).waitFor()
+  await page.route('**/api/manage/assets/' + asset, route => route.fulfill({ status: 500, body: 'editor model failure' }))
+  page.on('dialog', dialog => dialog.accept())
+  await page.reload()
+  await page.locator('.asset-status[data-state=failed]').waitFor()
+  await button(page, '恢复草稿').click()
+  assert.equal(await page.getByLabel('场景名', { exact: true }).inputValue(), 'PE19 未保存编辑草稿')
+  await page.getByText('保存失败', { exact: true }).waitFor()
+  const beforeRetry = writes
+  await page.unroute('**/api/manage/assets/' + asset)
+  await button(page, '重试失败模型').click()
+  await page.locator('footer[data-asset-state=ready]').filter({ hasText: '已载入 1 / 1' }).waitFor()
+  assert.equal(failureCount(await page.locator('footer').innerText()), 0)
+  assert.equal(await page.getByLabel('场景名', { exact: true }).inputValue(), 'PE19 未保存编辑草稿')
+  assert.equal(writes, beforeRetry)
+  await page.unroute('**/api/manage/draft')
+  await page.close()
 })
 
 test('AC-22 场景往返恢复各自默认相机', { timeout: 60000 }, async (t) => {

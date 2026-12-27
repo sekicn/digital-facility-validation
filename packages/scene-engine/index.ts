@@ -106,6 +106,7 @@ export function createEngine(
   scene.fog = new T.Fog(presentation?0x050e17:0xe9edf3, presentation?18:14, presentation?60:42)
   const roots = new Map<string, T.Group>()
   const cache = new Map<string, CacheEntry>()
+  let currentNodes: Model[] = []
   const selections = new Map<string, T.BoxHelper>()
   let frame = 0,
     disposed = false,
@@ -387,8 +388,8 @@ export function createEngine(
      loaded(--count)
      return
     }
-    const entry = cache.get(asset)!
-    if (--entry.refs === 0) {
+    const entry = cache.get(asset)
+    if (entry && --entry.refs === 0) {
       entry.abort.abort()
       entry.ready.then(release, () => {})
       cache.delete(asset)
@@ -396,6 +397,7 @@ export function createEngine(
     if (root.userData.loaded) loaded(--count)
   }
   function sync(nodes: Model[]) {
+    currentNodes=nodes
     const useLod=nodes.filter(node=>node.assetVersionId).length>=12
     const ids = new Set(nodes.map((n) => n.id))
     for (const [id, root] of roots) if (!ids.has(id)) remove(id, root)
@@ -453,6 +455,19 @@ export function createEngine(
     scene.updateMatrixWorld(true)
     updateStage()
     draw()
+  }
+  async function retryAsset(assetVersionId:string){
+    const targets=currentNodes.filter(node=>node.assetVersionId===assetVersionId)
+    if(!targets.length)return
+    for(const node of targets){
+      const root=roots.get(node.id)
+      if(root)remove(node.id,root)
+    }
+    cache.delete(assetVersionId)
+    sync(currentNodes)
+    const entry=cache.get(assetVersionId)
+    if(!entry)throw Error('asset retry unavailable')
+    await entry.ready
   }
   const markers = new Map<string, T.Mesh<T.SphereGeometry, T.MeshBasicMaterial>>()
   function density(candidates:LabelCandidate[]){
@@ -564,6 +579,7 @@ export function createEngine(
     mark,
     density,
     configureView,
+    retryAsset,
     dispose,
   }
 }

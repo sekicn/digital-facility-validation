@@ -880,6 +880,46 @@ output {
   background: #342127;
   white-space: normal;
 }
+.asset-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: normal;
+}
+.asset-status > span {
+  flex: 1;
+}
+.asset-status > button {
+  flex: none;
+}
+.asset-status[data-state='loading'],
+.asset-status[data-state='retrying'] {
+  color: var(--accent);
+  background: var(--panel-raised);
+  border-color: var(--accent-strong);
+}
+.asset-status[data-state='partial'] {
+  color: var(--warning);
+}
+.load-complete {
+  color: var(--success);
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .asset-status {
+    top: auto;
+    bottom: 42px;
+    width: calc(100% - 24px);
+    max-height: 45%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    overflow: auto;
+  }
+  .asset-status > button {
+    width: 100%;
+  }
+}
 .viewer article {
   padding: 16px;
   background: var(--panel-raised);

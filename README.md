@@ -14,6 +14,7 @@
 - [PE16 手机只读入口与桌面草稿保护实测](docs/PE16手机只读入口验收.md)
 - [PE17 分步数据绑定与渐进披露实测](docs/PE17分步数据绑定验收.md)
 - [PE18 分享复制与发布状态管理实测](docs/PE18分享与发布管理验收.md)
+- [PE19 资产加载状态与故障恢复实测](docs/PE19资产加载可靠性验收.md)
 
 ## 当前能力
 
@@ -95,6 +96,16 @@ npm start
 专项回归使用真实本机 HTTP fixture：循环泵 01/04 分别绑定 A/B 的 `/metrics/dischargePressure`（出口压力，MPa），补充字段为 `/metrics/flowRate`（瞬时流量，m³/h）；缓冲罐 01 绑定 C 的 `/metrics/tankLevel`（液位，%）。测试通过 PUT 改值并检查轮询、SSE、浮签和详情，也分别覆盖压力、流量、液位缺字段。所有数值和阈值仅用于明确标识的测试场景，不代表客户生产配置，Viewer 不含这些行业字段的硬编码值。
 
 新空间样板在同一发布版本上检查 1280×720、1440×900、1920×1080 和 3840×2160 布局，保留正常、告警和缺数据截图。4K 截图只证明布局，不构成目标 GPU 帧率证据。修复前独立复审见 `evidence/PE-independent-audit.md`，最新实测结果见 [PE 验收报告](docs/PE验收报告.md)。
+
+## PE19 资产加载可靠性
+
+画布明确区分加载中、部分模型失败、全部失败、重试和加载完成。失败时保留合法设备列表、实时读数、告警和已加载模型；“重试失败模型”只重建失败资产，成功后清除对应错误，不刷新场景或产生业务写请求。
+
+```bash
+CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" CHROME_HEADED=1 NODE_ENV=test node --test --test-concurrency=1 --test-name-pattern='PE19|AC-21' tests/render.e2e.mjs
+```
+
+实测特定 GLB 失败后恢复、失败期间实时告警、共享资产多实例、390 布局和编辑草稿保留，详见 [PE19 验收报告](docs/PE19资产加载可靠性验收.md)。
 
 ## PE18 分享与发布管理
 

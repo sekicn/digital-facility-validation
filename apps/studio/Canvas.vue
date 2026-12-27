@@ -55,6 +55,26 @@ const emit = defineEmits<{
 const metrics=ref({faces:0,calls:0,geometries:0,textures:0,lod:0,labels:0,attention:0,selected:false,instanced:0})
 const failures=ref(0)
 const failedAssets=new Map<string,string>()
+const retrying=ref(false)
+const assetState=computed(()=>{
+ if(problem.value)return 'render'
+ if(retrying.value)return 'retrying'
+ if(failures.value)return Math.max(0,count.value-props.nodes.filter(node=>!node.assetVersionId).length)>0?'partial':'failed'
+ return count.value<props.nodes.length?'loading':'ready'
+})
+const failureDetail=computed(()=>{
+ failures.value
+ return [...failedAssets.values()].at(-1)??''
+})
+const assetStatus=computed(()=>{
+ const messages:Record<string,string>={
+  loading:`正在加载模型，已载入 ${count.value} / ${props.nodes.length}。设备数据可继续使用。`,
+  retrying:'正在重试失败模型，请稍候。',
+  partial:'部分模型未显示。'+failureDetail.value+'。已加载模型、实时读数和告警仍可使用。请检查网络后重试。',
+  failed:'模型暂时无法显示。'+failureDetail.value+'。设备列表、实时读数和告警仍可使用。请检查网络或模型文件后重试。',
+ }
+ return messages[assetState.value]??''
+})
 const snap = ref(true)
 const quality = ref<'eco' | 'balanced' | 'detail'>('balanced')
 const qualityNames = { eco: '流畅', balanced: '均衡', detail: '精细' } as const
@@ -124,7 +144,6 @@ watch(() => props.selected, stopCruise)
 const host = ref<HTMLElement>()
 const toolbar = ref<HTMLElement>()
 const problem = ref('')
-const assetProblem = ref('')
 const count = ref(0)
 const layoutAxis = ref<0 | 1 | 2>(0)
 const axisNames = ['X', 'Y', 'Z'] as const
@@ -137,14 +156,25 @@ function recount(){
  const active=new Set(props.nodes.map(n=>n.assetVersionId))
  for(const id of failedAssets.keys())if(!active.has(id))failedAssets.delete(id)
  failures.value=failedAssets.size
- const messages=[...failedAssets.values()]
- assetProblem.value=messages[messages.length-1]??''
 }
 function fail(msg:string,assetVersionId?:string){
  stopCruise()
  if(assetVersionId){failedAssets.set(assetVersionId,msg);recount()}
  else problem.value=msg
  emit('failure',msg)
+}
+async function retryFailedAssets(){
+ if(retrying.value||!engine||!failedAssets.size)return
+ const active=engine
+ retrying.value=true
+ for(const id of [...failedAssets.keys()]){
+  try{
+   await active.retryAsset(id)
+   failedAssets.delete(id)
+  }catch{}
+  recount()
+ }
+ retrying.value=false
 }
 function sync() {
   recount()
@@ -345,10 +375,15 @@ defineExpose({ focus, stopCruise, currentCamera, applyView: (state: Scene['defau
       <b>在画布中放置第一个模型</b>
       <p>从左侧导入 GLB，再选择「加入场景」</p>
     </div>
-    <p v-if="problem || assetProblem" role="alert" class="problem">{{ problem || assetProblem }}</p>
+    <p v-if="problem" role="alert" class="problem">{{ problem }}</p>
+    <div v-else-if="assetState!=='ready'" class="problem asset-status" :data-state="assetState" :role="failures?'alert':'status'">
+      <span>{{assetStatus}}</span>
+      <button v-if="failures" :disabled="retrying" @click="retryFailedAssets">{{retrying?'正在重试…':'重试失败模型'}}</button>
+    </div>
     <p class="problem" v-if="placing">点击模型表面创建热点 · Esc 取消</p>
-    <footer :data-geometries="metrics.geometries" :data-textures="metrics.textures" :data-lod-meshes="metrics.lod" :data-visible-labels="metrics.labels" :data-attention-labels="metrics.attention" :data-selected-label="metrics.selected" :data-instanced="metrics.instanced">
+    <footer :data-asset-state="assetState" :data-geometries="metrics.geometries" :data-textures="metrics.textures" :data-lod-meshes="metrics.lod" :data-visible-labels="metrics.labels" :data-attention-labels="metrics.attention" :data-selected-label="metrics.selected" :data-instanced="metrics.instanced">
       <span>已载入 {{ count }} / {{ nodes.length }}</span>
+      <span v-if="assetState==='ready' && nodes.length" class="load-complete" role="status">模型加载完成</span>
       <button v-if="presentation" class="diagnostics-toggle" :aria-expanded="diagnostics" @click="diagnostics = !diagnostics">渲染诊断<span v-if="failures"> · 失败 {{ failures }}</span></button>
       <span v-if="!presentation || diagnostics" class="render-metrics">
         {{ presentation ? '' : '　 ·　' }}米 / Y 向上 · {{metrics.faces}} 面 · {{metrics.calls}} Draw Call · 失败 {{failures}} <span v-if="presentation"> · LOD {{metrics.lod}} · 标签 {{metrics.labels}} · 实例 {{metrics.instanced}}</span>
