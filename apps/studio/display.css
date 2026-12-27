@@ -1117,3 +1117,24 @@
     min-height: 48px;
   }
 }
+
+.work-detail-dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 24px;
+  border: 1px solid var(--dcim-line);
+  border-radius: 12px;
+  color: var(--ink);
+  background: #0b1722;
+}
+.work-detail-dialog:modal {
+  overscroll-behavior: contain;
+}
+.work-detail-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(2 7 12 / 0.75);
+}
+.work-detail-dialog form {
+  display: flex;
+  justify-content: flex-end;
+}

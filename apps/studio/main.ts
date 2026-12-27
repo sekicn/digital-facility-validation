@@ -5,6 +5,7 @@ import './style.css'
 import './controls.css'
 const params = new URLSearchParams(location.search)
 const id = params.get('view')
+const workId = params.get('work')
 const route = startupRoute(location.search, window.matchMedia('(max-width: 950px)').matches)
 function showStartupFailure(){
  const host=document.querySelector<HTMLElement>('#app')
@@ -17,5 +18,6 @@ const start=<T>(load:()=>Promise<T>,mount:(module:T)=>void)=>{
 }
 if (route==='offline') start(()=>import('./Viewer.vue'),m=>createApp(m.default, { id: 'offline', offline: true }).mount('#app'))
 else if (route==='release') start(()=>import('./Viewer.vue'),m=>createApp(m.default, { id: id! }).mount('#app'))
+else if (route==='work') start(()=>import('./Viewer.vue'),m=>createApp(m.default, { id: workId!, work: true }).mount('#app'))
 else if (route==='mobile') start(()=>import('./MobileGate.vue'),m=>createApp(m.default).mount('#app'))
 else start(()=>import('./Editor.vue'),m=>createApp(m.default).mount('#app'))

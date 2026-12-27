@@ -5,6 +5,7 @@ import type { Manifest, Model, Scene } from '../../packages/scene-contract'
 import { api } from './api'
 import './display.css'
 import { createViewerRuntime } from './viewer-runtime'
+import { workReleaseAdapter } from './work-release'
 import Canvas from './Canvas.vue'
 import Choice from './Choice.vue'
 import { distribution, isLiveMetric, metricFields, metricLayers, palette, type MetricGroup } from './metric-layer'
@@ -39,9 +40,9 @@ import {
   ChevronRight,
 } from 'lucide-vue-next'
 
-const props = defineProps<{ id: string; preview?: boolean; offline?: boolean }>()
-const prefix = (props.preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(props.id) + '/'
-const doc = ref<Manifest>()
+const props = defineProps<{ id: string; preview?: boolean; offline?: boolean; work?: boolean }>()
+const prefix = (props.work ? 'work-releases/' : props.preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(props.id) + '/'
+const doc = ref<Manifest & { workRules?: import('../../packages/project-contract/index.ts').ProjectRule[] }>()
 const values = ref<Readings>({})
 const selected = ref('')
 const message = ref(props.offline ? '正在打开离线快照…' : '正在打开只读发布…')
@@ -53,6 +54,8 @@ const displayMessage = ref('')
 const inspectionExportMessage = ref('')
 const listOpen = ref(true)
 const ledgerDialog = ref<HTMLDialogElement>()
+const detailDialog = ref<HTMLDialogElement>()
+const dialogDeviceId = ref('')
 const ledgerQuery = ref('')
 const ledgerBinding = ref<DeviceLedgerFilters['binding']>('all')
 const ledgerQuality = ref<DeviceLedgerFilters['quality']>('all')
@@ -92,6 +95,7 @@ const runtime = createViewerRuntime({
   now: () => Date.now(),
   setTimeout: (callback, delay) => window.setTimeout(callback, delay),
   clearTimeout: handle => window.clearTimeout(handle as number),
+  adapter: props.work ? workReleaseAdapter(api) : undefined,
   consumeToken: () => {
     if (!props.preview) history.replaceState(null, '', location.pathname + location.search)
   },
@@ -150,6 +154,7 @@ const selection = computed(() => query.value.selection(selected.value, values.va
 const item = computed(() => selection.value.item)
 const card = computed(() => selection.value.card)
 const reading = computed(() => selection.value.reading)
+const dialogSelection = computed(() => query.value.selection(dialogDeviceId.value, values.value))
 const attention = computed(() => query.value.attention(values.value))
 const alertsByNode = computed(() => new Map(attention.value.map(event => [event.node.id, event.issues[0]])))
 const ledgerScopeRows = computed<DeviceLedgerRow[]>(() => sceneObjects.value.filter(node => inGroup(node, groupFilter.value)).map(node => {
@@ -385,6 +390,14 @@ function selectFromList(node: Model) {
     select(node.id)
   }
 }
+function workAction(on: string, action: 'open') {
+  return !!doc.value?.workRules?.some(rule => rule.on === on && rule.do.some(step => step.action === action))
+}
+function openWorkDetail(id: string) {
+  if (!props.work || !workAction('room.doubleTap', 'open')) return
+  dialogDeviceId.value = id
+  detailDialog.value?.showModal()
+}
 function select(id: string, focus = false) {
   const node = visibleNodes.value.find(node => node.id === id)
   if (!node) return
@@ -392,7 +405,10 @@ function select(id: string, focus = false) {
   runtime.select(id)
   if (otherNodeIds.value.has(id)) showAllObjects.value = true
   const intent = classicSelectionIntent({ gesture: focus ? 'double' : 'single', id, autoFocus: !storyActive.value })
-  if (intent.focus) canvas.value?.locate(intent.focus)
+  if (intent.focus) {
+    canvas.value?.locate(intent.focus)
+    openWorkDetail(intent.focus)
+  }
 }
 async function reveal(id: string, focus = false, keepScope = false) {
   const node = sceneObjects.value.find(node => node.id === id)
@@ -599,6 +615,7 @@ onMounted(() => {
     preview: props.preview,
     offline: props.offline,
     token: props.preview ? '' : location.hash.slice(1),
+    work: props.work,
   })
 })
 onBeforeUnmount(() => {
@@ -866,8 +883,16 @@ onBeforeUnmount(() => {
           <p v-else>{{ summary.live ? '当前未检测到越限或数据异常' : '当前没有实时读数' }}</p>
         </template>
       </section>
-      <div class="dcim-release-meta">发布版本 {{ doc.sceneVersionId?.slice(0,8) || '预览草稿' }}<span>最后接收 {{ lastReceived ? new Date(lastReceived).toLocaleTimeString('zh-CN', { hour12: false }) : '—' }}</span></div>
+      <div class="dcim-release-meta">{{ work ? '作品发布' : '发布版本 ' + (doc.sceneVersionId?.slice(0,8) || '预览草稿') }}<span>最后接收 {{ lastReceived ? new Date(lastReceived).toLocaleTimeString('zh-CN', { hour12: false }) : '—' }}</span></div>
     </main>
+    <dialog v-if="work" ref="detailDialog" class="app-dialog work-detail-dialog" aria-labelledby="work-detail-title" @close="dialogDeviceId = ''">
+      <h1 id="work-detail-title">{{ dialogSelection.item?.name || '设备详情' }}</h1>
+      <p>{{ dialogSelection.card?.label || '当前读数' }}</p>
+      <div class="reading">{{ format(dialogSelection.reading.value, dialogSelection.card?.precision) }} <small v-if="dialogSelection.reading.value !== null">{{ dialogSelection.card?.unit }}</small></div>
+      <p class="quality" :data-quality="dialogSelection.reading.quality">{{ labels[dialogSelection.reading.quality] }}</p>
+      <p v-if="dialogSelection.reading.observedAt">采集时间 {{ new Date(dialogSelection.reading.observedAt).toLocaleString('zh-CN', { hour12: false }) }}</p>
+      <form method="dialog"><button>关闭</button></form>
+    </dialog>
     <dialog ref="ledgerDialog" class="device-ledger-dialog" aria-labelledby="device-ledger-title">
       <div class="ledger-header">
         <h1 id="device-ledger-title">设备台账</h1>

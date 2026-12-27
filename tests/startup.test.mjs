@@ -5,6 +5,7 @@ import { loadStartup, startupRoute } from '../apps/studio/startup.ts'
 test('启动分支保留离线、合法发布、手机和桌面入口的原有优先级', () => {
   assert.equal(startupRoute('?offline=1&view=release-id', true), 'offline')
   assert.equal(startupRoute('?view=release-id', true), 'release')
+  assert.equal(startupRoute('?work=work-release-id', true), 'work')
   assert.equal(startupRoute('?view=', true), 'mobile')
   assert.equal(startupRoute('', true), 'mobile')
   assert.equal(startupRoute('', false), 'editor')

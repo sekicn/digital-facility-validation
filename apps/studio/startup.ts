@@ -1,9 +1,10 @@
-export type StartupRoute = 'offline' | 'release' | 'mobile' | 'editor'
+export type StartupRoute = 'offline' | 'release' | 'work' | 'mobile' | 'editor'
 
 export function startupRoute(search: string, mobile: boolean): StartupRoute {
   const params = new URLSearchParams(search)
   if (params.has('offline')) return 'offline'
   if (params.get('view')) return 'release'
+  if (params.get('work')) return 'work'
   return mobile ? 'mobile' : 'editor'
 }
 

@@ -24,6 +24,11 @@ export function createViewerRuntime(options: {
   setTimeout: (callback: () => void, delay: number) => unknown
   clearTimeout: (handle: unknown) => void
   consumeToken?: () => void
+  adapter?: {
+    manifest: (id: string) => Promise<Manifest>
+    stream: (prefix: string) => string
+    readings: (readings: Readings, doc: Manifest) => Readings
+  }
   onUpdate: (state: ViewerRuntimeState) => void
 }) {
   let state: ViewerRuntimeState = { values: {}, selected: '', message: '正在打开只读发布…' }
@@ -54,17 +59,20 @@ export function createViewerRuntime(options: {
     const query = createViewerQuery(doc)
     return (query.sceneObjects.find(node => query.bindingId(node)) ?? query.sceneObjects[0])?.id ?? ''
   }
+  function projectReadings(data: Readings, doc?: Manifest) {
+    return options.adapter && doc ? options.adapter.readings(data, doc) : data
+  }
   function subscribe(prefix: string, expected: number) {
     stopStream()
     if (!current(expected)) return
     if (!attempt) patch({ message: '正在同步读数', values: {} })
-    const events = options.stream('/api/' + prefix + 'telemetry')
+    const events = options.stream(options.adapter?.stream(prefix) ?? '/api/' + prefix + 'telemetry')
     stream = events
     let sequence = 0
     events.addEventListener('snapshot', event => {
       sequence = Number(event.lastEventId)
       if (!current(expected) || events !== stream) return
-      patch({ values: refreshReadings(JSON.parse(event.data), options.now()), message: '通道已连接' })
+      patch({ values: refreshReadings(projectReadings(JSON.parse(event.data), state.doc), options.now()), message: '通道已连接' })
       attempt = 0
     })
     events.addEventListener('delta', event => {
@@ -74,7 +82,7 @@ export function createViewerRuntime(options: {
         return
       }
       sequence++
-      patch({ values: refreshReadings({ ...state.values, ...JSON.parse(event.data) }, options.now()) })
+      patch({ values: refreshReadings({ ...state.values, ...projectReadings(JSON.parse(event.data), state.doc) }, options.now()) })
     })
     events.onerror = async () => {
       events.close()
@@ -103,11 +111,12 @@ export function createViewerRuntime(options: {
     }
   }
 
-  async function open({ id, preview = false, offline = false, token = '' }: {
+  async function open({ id, preview = false, offline = false, token = '', work = false }: {
     id: string
     preview?: boolean
     offline?: boolean
     token?: string
+    work?: boolean
   }) {
     if (disposed) return undefined
     const expected = ++generation
@@ -116,7 +125,7 @@ export function createViewerRuntime(options: {
     isOffline = offline
     state = { doc: undefined, values: {}, selected: '', message: offline ? '正在打开离线快照…' : '正在打开只读发布…' }
     emit()
-    const prefix = (preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(id) + '/'
+    const prefix = (work ? 'work-releases/' : preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(id) + '/'
     if (offline) {
       try {
         const [manifestResponse, telemetryResponse] = await Promise.all([
@@ -140,7 +149,7 @@ export function createViewerRuntime(options: {
     if (!preview) options.consumeToken?.()
     try {
       if (token) await options.api(prefix + 'session', 'POST', { token })
-      const doc = await options.api(prefix + 'manifest') as Manifest
+      const doc = options.adapter ? await options.adapter.manifest(id) : await options.api(prefix + 'manifest') as Manifest
       if (!current(expected)) return expected
       patch({ doc, selected: firstSelection(doc) })
       subscribe(prefix, expected)
