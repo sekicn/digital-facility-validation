@@ -196,12 +196,14 @@ function restoreSelected(scene:Scene){
  selected.value=restored
 }
 async function newScene(from?:string){
- const result=await askPrompt(from?'副本名称':'新场景名称',[{key:'name',label:'场景名称',value:from?'场景副本':'新建场景'}])
+ const result=await askPrompt(from?'副本名称':'新场景名称',[{key:'name',label:'场景名称',value:from?(doc.value!.name+' · 副本').slice(0,80):'新建场景'}])
  const name=result?.name.trim()
  if(!name)return
  if(dirty.value && !from && !await askConfirm('切换场景？','继续新建',false,'未保存编辑将保留在浏览器草稿。'))return
+ if(from)await saveIfNeeded()
  const d=await api<Scene>('manage/scenes','POST',{name,from,copy:from&&autoState.value==='版本冲突'?doc.value:undefined})
  await load(true,d.sceneId)
+ if(from)feedback(`已创建「${name}」；原场景与已发布版本保持不变。`)
  projects.value?.close()
 }
 async function template(key:string){
@@ -262,11 +264,12 @@ async function snapshot(){
  }
 }
 async function restoreVersion(id:string){
- if(!await askConfirm('将此版本恢复为新的草稿修订？','确认恢复'))return
+ if(!await askConfirm('将此版本恢复为新的草稿修订？','确认恢复',false,'不会覆盖命名版本或已发布页面；当前草稿会先保存。'))return
  await saveIfNeeded()
  const next=await api<Scene>('manage/versions/'+id+'/restore','POST',{scene:doc.value!.sceneId,revision:doc.value!.revision})
  selectDocument(next)
  await load()
+ feedback('已恢复为新的草稿修订；命名版本与已发布页面保持不变。')
 }
 async function editAsset(a:Asset){
  const result=await askPrompt('名称和标签',[
@@ -878,7 +881,8 @@ onBeforeUnmount(() => {
     <dialog ref="projects" class="app-dialog project-dialog" aria-labelledby="projects-title"><h2 id="projects-title">场景管理</h2>
       <div class="row"><button @click="action(()=>newScene())"><Plus/>新场景</button><button @click="action(()=>newScene(doc!.sceneId))"><Copy/>复制当前</button></div>
       <div v-for="s in scenes" :key="s.id" class="row">
-        <button :disabled="s.archived||s.deleted" @click="action(()=>switchScene(s.id))">{{s.name}}</button>
+        <button :disabled="s.archived||s.deleted" :aria-current="s.id===doc.sceneId?'page':undefined" @click="action(()=>switchScene(s.id))">{{s.name}}</button>
+        <span v-if="s.id===doc.sceneId" class="badge">当前</span>
         <span v-if="s.deleted">已删除</span><span v-else-if="s.archived">已归档</span><span class="grow"/>
         <button v-if="s.deleted" :disabled="busy" @click="action(()=>restoreDeletedScene(s.id))">恢复删除</button>
         <template v-else><button :disabled="busy" @click="action(()=>toggleArchive(s.id,!s.archived))">{{s.archived?'恢复':'归档'}}</button><button :disabled="busy" @click="action(()=>softDeleteScene(s.id))">软删除</button></template>
