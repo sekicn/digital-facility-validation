@@ -1,15 +1,14 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
-import { labels, matchedComparison, unavailable, type Readings, type Reading } from '../../packages/data-contract'
+import { labels, unavailable, type Readings, type Reading } from '../../packages/data-contract'
 import type { Manifest, Model, Scene } from '../../packages/scene-contract'
-import { visibleSceneNodes } from '../../packages/scene-contract/visibility'
 import { api } from './api'
 import './display.css'
 import { disconnectReadings, refreshReadings } from './readings'
 import Canvas from './Canvas.vue'
 import Choice from './Choice.vue'
 import { distribution, isLiveMetric, metricFields, metricLayers, palette, type MetricGroup } from './metric-layer'
-import { buildSpaces } from './spaces'
+import { createViewerQuery, formatViewerValue as format, viewerEventLabel as eventLabel, viewerStatusLabel as statusLabel } from './viewer-query'
 import { createStoryPlayback, storyDwellSeconds, type StoryPlaybackState } from './story-playback'
 import { buildInspectionQueue, inspectionIndex } from './inspection'
 import { createInspectionCsv, inspectionCsvFilename, scopeInspectionEvents } from './inspection-export'
@@ -90,38 +89,31 @@ let attempt = 0
 let retry = 0
 let clock = 0
 
-function format(value: number | string | boolean | null, precision?: number) {
-  return typeof value === 'number' && precision !== undefined ? value.toFixed(precision) : value ?? '—'
-}
-const nodeLookup = computed(() => new Map((doc.value?.nodes ?? []).map(node => [node.id, node])))
-const visibleNodes = computed(() => visibleSceneNodes(doc.value?.nodes ?? []))
-const sceneObjects = computed(() => visibleNodes.value.filter((node) => node.kind !== 'group'))
+const query = computed(() => createViewerQuery(doc.value))
+const visibleNodes = computed(() => query.value.visibleNodes)
+const sceneObjects = computed(() => query.value.sceneObjects)
 function bindingId(node?: Model) {
-  if (!node || !doc.value) return null
-  return node.bindingId ?? (node.inherit && node.parentId ? nodeLookup.value.get(node.parentId)?.bindingId : null) ?? null
+  return query.value.bindingId(node)
 }
 function cardFor(node?: Model) {
-  const id = bindingId(node)
-  return id ? doc.value?.cards[id] : undefined
+  return query.value.cardFor(node)
 }
 function readingFor(node?: Model): Reading {
-  if (!node) return unavailable('unmapped')
-  if (!bindingId(node)) return unavailable('unmapped')
-  return values.value[node.id] ?? unavailable('loading')
+  return query.value.readingFor(node, values.value)
 }
 const boundNodes = computed(() => sceneObjects.value.filter(node => bindingId(node)))
 const otherNodes = computed(() => sceneObjects.value.filter(node => !bindingId(node)))
 const otherNodeIds = computed(() => new Set(otherNodes.value.map(node => node.id)))
-const spaces = computed(() => buildSpaces(visibleNodes.value))
+const spaces = computed(() => query.value.spaces)
 const visibleGroups = computed(() => spaces.value.groups)
 function groupPath(node: Model) {
-  return spaces.value.path(node.id).map(group => group.name).join(' / ')
+  return query.value.groupPath(node)
 }
 function inGroup(node: Model, id: string) {
-  return !id || spaces.value.path(node.id).some(group => group.id === id)
+  return query.value.inGroup(node, id)
 }
-const trail = computed(() => spaces.value.path(groupFilter.value))
-const children = computed(() => spaces.value.children.get(groupFilter.value) ?? [])
+const trail = computed(() => query.value.scope(groupFilter.value).trail)
+const children = computed(() => query.value.scope(groupFilter.value).children)
 const objectList = ref<HTMLElement>()
 const hasObjectFilters = computed(() => !!objectQuery.value || !!groupFilter.value || objectFilter.value !== 'bound')
 watch(objectFilter, value => {
@@ -140,41 +132,11 @@ const captions = computed(() => Object.fromEntries(sceneObjects.value.map(node =
   const value = format(readingFor(node).value, card?.precision)
   return [node.id, [value, card?.unit].join(' ').trim()]
 })))
-const item = computed(() => doc.value?.nodes.find((node) => node.id === selected.value))
-const card = computed(() => cardFor(item.value))
-const reading = computed(() => readingFor(item.value))
-function needsAttention(value: Reading) {
-  return ['warning', 'critical'].includes(value.status) ||
-    ['stale', 'offline', 'error', 'unauthorized', 'no_data'].includes(value.quality)
-}
-function issueFor(value: Reading, field?: { label: string; unit: string; precision?: number }) {
-  const unit = field?.unit ?? ''
-  return {
-    label: field?.label ?? '主指标',
-    unit,
-    precision: field?.precision,
-    value,
-    measurement: matchedComparison(value, unit, field?.precision) ||
-      (value.value === null ? '—' : [format(value.value, field?.precision), unit].join(' ').trim()),
-    cause: [eventLabel(value), value.reason].filter(Boolean).join(' · '),
-  }
-}
-function issuePriority(issue: ReturnType<typeof issueFor>) {
-  return issue.value.status === 'critical' ? 2 : issue.value.status === 'warning' ? 1 : 0
-}
-const attention = computed(() => {
-  const events = boundNodes.value.flatMap(node => {
-    const primary = readingFor(node)
-    const card = cardFor(node)
-    const issues = needsAttention(primary) ? [issueFor(primary, card)] : []
-    for (const [index, field] of (card?.fields ?? []).entries()) {
-      const value = primary.fields?.[index] ?? (primary.quality === 'live' ? unavailable('no_data') : undefined)
-      if (value && needsAttention(value)) issues.push(issueFor(value, field))
-    }
-    return issues.length ? [{ node, issues: issues.sort((a, b) => issuePriority(b) - issuePriority(a)) }] : []
-  })
-  return events.sort((a, b) => issuePriority(b.issues[0]) - issuePriority(a.issues[0]))
-})
+const selection = computed(() => query.value.selection(selected.value, values.value))
+const item = computed(() => selection.value.item)
+const card = computed(() => selection.value.card)
+const reading = computed(() => selection.value.reading)
+const attention = computed(() => query.value.attention(values.value))
 const alertsByNode = computed(() => new Map(attention.value.map(event => [event.node.id, event.issues[0]])))
 const ledgerScopeRows = computed<DeviceLedgerRow[]>(() => sceneObjects.value.filter(node => inGroup(node, groupFilter.value)).map(node => {
   const linked = !!bindingId(node)
@@ -200,10 +162,7 @@ const filteredLedger = computed(() => filterDeviceLedger(ledgerScopeRows.value, 
   quality: ledgerQuality.value,
 }))
 const ledgerSummary = computed(() => summarizeDeviceLedger(ledgerScopeRows.value, filteredLedger.value))
-const ledgerScope = computed(() => {
-  const group = groupFilter.value ? nodeLookup.value.get(groupFilter.value) : undefined
-  return group ? groupPath(group) : '全部空间'
-})
+const ledgerScope = computed(() => query.value.scope(groupFilter.value).label)
 function resetLedgerFilters() {
   ledgerQuery.value = ''
   ledgerBinding.value = 'all'
@@ -257,8 +216,7 @@ const inspectionExportEvents = computed(() => {
 })
 const inspectionExportScope = computed(() => {
   if (inspectionActive.value) return '当前巡检队列'
-  const group = groupFilter.value ? nodeLookup.value.get(groupFilter.value) : undefined
-  return group ? groupPath(group) : '全部空间'
+  return query.value.scope(groupFilter.value).label
 })
 const inspectionExportFilter = computed(() => {
   if (inspectionActive.value) return '当前巡检队列'
@@ -393,13 +351,6 @@ const lastReceived = computed(() => {
     .sort()
   return stamps.at(-1)
 })
-function statusLabel(reading: Reading) {
-  if (reading.quality !== 'live' && reading.quality !== 'mock') return '未知'
-  return reading.status === 'critical' ? '越限' : reading.status === 'warning' ? '告警' : reading.status === 'normal' ? '正常' : '未知'
-}
-function eventLabel(reading: Reading) {
-  return ['warning', 'critical'].includes(reading.status) ? statusLabel(reading) : labels[reading.quality]
-}
 function enterSpace(id: string) {
   groupFilter.value = id
   if (objectList.value) objectList.value.scrollTop = 0
