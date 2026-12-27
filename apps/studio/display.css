@@ -256,6 +256,87 @@
   font-size: var(--display-caption);
   white-space: normal;
 }
+.inspection-start {
+  width: 100%;
+  min-height: 40px;
+  border-top: 1px solid var(--dcim-line);
+  color: var(--dcim-cyan);
+}
+.inspection-panel {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  color: var(--ink);
+}
+.inspection-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+.inspection-heading strong {
+  overflow-wrap: anywhere;
+}
+.inspection-progress {
+  color: var(--dcim-cyan);
+  font-size: var(--display-caption);
+  font-variant-numeric: tabular-nums;
+}
+.inspection-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--display-caption);
+}
+.inspection-badges span {
+  padding: 2px 6px;
+  border: 1px solid var(--dcim-line);
+  border-radius: 4px;
+}
+.inspection-badges [data-status='critical'] {
+  color: #ffa5ae;
+}
+.inspection-badges [data-status='warning'] {
+  color: #f0d0a5;
+}
+.inspection-reading {
+  margin: 0;
+  line-height: 1.5;
+}
+.inspection-reading small {
+  display: block;
+  color: #dcc4ca;
+}
+.inspection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.inspection-actions button {
+  min-height: 36px;
+}
+.inspection-actions .inspection-end {
+  margin-left: auto;
+  color: var(--warning);
+}
+.inspection-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.inspection-empty p {
+  margin: 0;
+}
+@media (pointer: coarse) {
+  .inspection-start,
+  .inspection-actions button,
+  .inspection-empty button {
+    min-height: 48px;
+  }
+}
 .dcim-main .model-tag {
   --signal: #a3b7c8;
   position: absolute;

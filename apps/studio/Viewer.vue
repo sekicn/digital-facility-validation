@@ -11,6 +11,7 @@ import Choice from './Choice.vue'
 import { distribution, isLiveMetric, metricFields, metricLayers, palette, type MetricGroup } from './metric-layer'
 import { buildSpaces } from './spaces'
 import { createStoryPlayback, storyDwellSeconds, type StoryPlaybackState } from './story-playback'
+import { buildInspectionQueue, inspectionIndex } from './inspection'
 import {
   Activity, Layers,
   CircleCheck, Unplug,
@@ -164,6 +165,23 @@ const attention = computed(() => {
   return events.sort((a, b) => issuePriority(b.issues[0]) - issuePriority(a.issues[0]))
 })
 const alertsByNode = computed(() => new Map(attention.value.map(event => [event.node.id, event.issues[0]])))
+const inspectionActive = ref(false)
+const inspectionCurrentId = ref('')
+const inspectionPosition = ref(0)
+const inspectionOrigin = ref<{
+  camera?: Scene['defaultCamera']
+  selected: string
+  space: string
+  query: string
+  filter: typeof objectFilter.value
+  all: boolean
+  open: boolean
+}>()
+const inspectionQueue = computed(() => buildInspectionQueue(attention.value))
+const inspectionCurrentIndex = computed(() => inspectionIndex(inspectionQueue.value, inspectionCurrentId.value, inspectionPosition.value))
+const inspectionCurrent = computed(() => inspectionCurrentIndex.value >= 0 ? inspectionQueue.value[inspectionCurrentIndex.value] : undefined)
+const inspectionIssue = computed(() => inspectionCurrent.value?.issues[0])
+watch(inspectionQueue, syncInspection)
 const spaceCounts = computed(() => spaces.value.count(boundNodes.value, alertsByNode.value))
 const localCounts = computed(() => spaceCounts.value.get(groupFilter.value)!)
 const listedNodes = computed(() => {
@@ -206,6 +224,7 @@ const layerText = computed<Record<string, string>>(() => Object.fromEntries(
   ]) ?? [],
 ))
 function changeLayer(key: string) {
+  if (key && inspectionActive.value) endInspection()
   hoverId.value = ''
   if (key && !layerKey.value) {
     layerOrigin.value = {
@@ -340,6 +359,68 @@ async function reveal(id: string, focus = false, keepScope = false) {
     if (top < 0 || top + row.offsetHeight > list.clientHeight) list.scrollTop += top - list.clientHeight / 2
   }
 }
+function syncInspection() {
+  if (!inspectionActive.value) return
+  const queue = inspectionQueue.value
+  if (!queue.length) {
+    inspectionCurrentId.value = ''
+    inspectionPosition.value = 0
+    return
+  }
+  const index = inspectionIndex(queue, inspectionCurrentId.value, inspectionPosition.value)
+  const next = queue[index]
+  inspectionPosition.value = index
+  if (next.node.id !== inspectionCurrentId.value) {
+    inspectionCurrentId.value = next.node.id
+    void reveal(next.node.id, true)
+  }
+}
+function goInspection(offset: number) {
+  const index = inspectionIndex(inspectionQueue.value, inspectionCurrentId.value, inspectionPosition.value, offset)
+  if (index < 0) return
+  const next = inspectionQueue.value[index]
+  inspectionPosition.value = index
+  if (next.node.id !== inspectionCurrentId.value) {
+    inspectionCurrentId.value = next.node.id
+    void reveal(next.node.id, true)
+  }
+}
+function startInspection() {
+  if (props.offline || inspectionActive.value || !inspectionQueue.value.length) return
+  if (storyActive.value) endStory()
+  if (layerKey.value) changeLayer('')
+  inspectionOrigin.value = {
+    camera: canvas.value?.currentCamera(), selected: selected.value, space: groupFilter.value,
+    query: objectQuery.value, filter: objectFilter.value, all: showAllObjects.value, open: listOpen.value,
+  }
+  inspectionActive.value = true
+  inspectionCurrentId.value = ''
+  inspectionPosition.value = 0
+  canvas.value?.stopCruise()
+  objectQuery.value = ''
+  groupFilter.value = ''
+  objectFilter.value = 'attention'
+  showAllObjects.value = false
+  listOpen.value = true
+  syncInspection()
+}
+function endInspection() {
+  if (!inspectionActive.value) return
+  const origin = inspectionOrigin.value
+  inspectionActive.value = false
+  inspectionCurrentId.value = ''
+  inspectionPosition.value = 0
+  inspectionOrigin.value = undefined
+  canvas.value?.stopCruise()
+  if (!origin) return
+  selected.value = origin.selected
+  groupFilter.value = origin.space
+  objectQuery.value = origin.query
+  objectFilter.value = origin.filter
+  showAllObjects.value = origin.all
+  listOpen.value = origin.open
+  if (origin.camera) canvas.value?.applyView(origin.camera)
+}
 async function nodeKeys(event: KeyboardEvent, id: string) {
   const nodes = listedNodes.value
   const index = nodes.findIndex((node) => node.id === id)
@@ -391,6 +472,7 @@ function goStory(index: number) {
   storyPlayback.go(index)
 }
 function startStory() {
+  if (inspectionActive.value) endInspection()
   if (layerKey.value) changeLayer('')
   const origin = canvas.value?.currentCamera()
   if (!origin || storyBookmarks.value.length < 2) return
@@ -421,6 +503,12 @@ function viewerKeys(event: KeyboardEvent) {
     event.stopImmediatePropagation()
     if (event.key === 'Escape') endStory()
     else goStory(storyIndex.value + (event.key === 'ArrowRight' ? 1 : -1))
+    return
+  }
+  if (event.key === 'Escape' && inspectionActive.value) {
+    endInspection()
+    event.preventDefault()
+    event.stopImmediatePropagation()
     return
   }
   if (event.key === 'Escape' && layerKey.value) {
@@ -569,7 +657,7 @@ onBeforeUnmount(() => {
       <div data-metric="live"><span><Activity/>主读数实时</span><strong>{{ summary.live }}</strong><small>按新鲜度统计，可含异常</small></div>
     </section>
 
-    <section v-if="!offline && !storyActive" class="layer-bar" aria-label="实时数据专题">
+    <section v-if="!offline && !storyActive && !inspectionActive" class="layer-bar" aria-label="实时数据专题">
       <label><Layers />专题图层
         <select aria-label="专题图层" v-model="layerChoice" :disabled="!layers.length && !layerKey">
           <option value="">普通总览</option>
@@ -611,7 +699,7 @@ onBeforeUnmount(() => {
         :layer-colors="layerKey ? scale?.colors ?? {} : undefined"
         :hover-id="hoverId"
         @hover="hoverId = $event"
-        :story-active="storyActive"
+        :story-active="storyActive || inspectionActive"
         presentation
         @pick="pickDevice"
         @interact="showHint = false"
@@ -743,17 +831,42 @@ onBeforeUnmount(() => {
 
       <section class="dcim-events" :class="{attention:attention.length}" aria-label="越限与数据质量">
         <div class="dcim-event-title"><AlertTriangle /><span>越限与数据质量</span><b>{{ attention.length }}</b></div>
-        <div v-if="attention.length" class="dcim-event-list">
-          <button v-for="event in attention" :key="event.node.id" @click="reveal(event.node.id, true)">
-            <strong>{{ event.node.name }}</strong>
-            <span class="dcim-event-issues">
-              <span v-for="(issue, index) in event.issues" :key="index" class="dcim-event-issue" :data-status="issue.value.status">
-                <span>{{ issue.label }} {{ issue.measurement }}</span><small>{{ issue.cause }}</small>
+        <template v-if="inspectionActive">
+          <div v-if="inspectionCurrent && inspectionIssue" class="inspection-panel">
+            <div class="inspection-heading">
+              <span class="inspection-progress" aria-live="polite" aria-atomic="true">巡检第 {{ inspectionCurrentIndex + 1 }} / {{ inspectionQueue.length }} 项</span>
+              <strong>{{ inspectionCurrent.node.name }}</strong>
+            </div>
+            <div class="inspection-badges">
+              <span :data-status="inspectionIssue.value.status">严重度：{{ inspectionIssue.value.status === 'critical' ? '严重' : inspectionIssue.value.status === 'warning' ? '告警' : '数据异常' }}</span>
+              <span :data-quality="inspectionIssue.value.quality">数据质量：{{ labels[inspectionIssue.value.quality] }}</span>
+            </div>
+            <p class="inspection-reading">{{ inspectionIssue.label }} · {{ inspectionIssue.measurement }}<small v-if="inspectionIssue.cause">{{ inspectionIssue.cause }}</small></p>
+            <div class="inspection-actions">
+              <button :disabled="inspectionCurrentIndex <= 0" @click="goInspection(-1)"><ChevronLeft />上一项</button>
+              <button :disabled="inspectionCurrentIndex >= inspectionQueue.length - 1" @click="goInspection(1)">下一项<ChevronRight /></button>
+              <button class="inspection-end" @click="endInspection">退出巡检</button>
+            </div>
+          </div>
+          <div v-else class="inspection-empty" role="status">
+            <p>当前异常已清零，没有待巡检对象。</p>
+            <button @click="endInspection">退出并恢复</button>
+          </div>
+        </template>
+        <template v-else>
+          <div v-if="attention.length" class="dcim-event-list">
+            <button v-for="event in attention" :key="event.node.id" @click="reveal(event.node.id, true)">
+              <strong>{{ event.node.name }}</strong>
+              <span class="dcim-event-issues">
+                <span v-for="(issue, index) in event.issues" :key="index" class="dcim-event-issue" :data-status="issue.value.status">
+                  <span>{{ issue.label }} {{ issue.measurement }}</span><small>{{ issue.cause }}</small>
+                </span>
               </span>
-            </span>
-          </button>
-        </div>
-        <p v-else>{{ summary.live ? '当前未检测到越限或数据异常' : '当前没有实时读数' }}</p>
+            </button>
+          </div>
+          <button v-if="attention.length && !offline" class="inspection-start" @click="startInspection">定位最高优先级异常</button>
+          <p v-else>{{ summary.live ? '当前未检测到越限或数据异常' : '当前没有实时读数' }}</p>
+        </template>
       </section>
       <div class="dcim-release-meta">发布版本 {{ doc.sceneVersionId?.slice(0,8) || '预览草稿' }}<span>最后接收 {{ lastReceived ? new Date(lastReceived).toLocaleTimeString('zh-CN', { hour12: false }) : '—' }}</span></div>
     </main>
