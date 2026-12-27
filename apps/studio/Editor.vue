@@ -336,6 +336,7 @@ function toggleGuide(visible:boolean){
  localStorage.setItem('studio:guide',visible?'visible':'hidden')
 }
 const tools: Record<Mode, string> = { select: '选择', translate: '移动', rotate: '旋转', scale: '缩放' }
+const toolShortcuts: Record<Mode, string> = { select: 'Esc', translate: 'W', rotate: 'E', scale: 'R' }
 const groups = { position: '位置 · m', rotationRadiansXYZ: '旋转 · °', scale: '缩放' }
 const paths = {
   itemsPath: '集合路径',
@@ -1064,13 +1065,13 @@ onBeforeUnmount(() => {
         <template v-if="!preview"
           ><button
             v-for="(label, k) of tools"
-            :title="label"
+            :title="label + ' · ' + toolShortcuts[k]"
             :aria-label="label"
             :key="k"
             @click="mode = k"
             :aria-pressed="mode === k"
           >
-            <component :is="icons[k]" /></button
+            <component :is="icons[k]" /><span v-if="mode===k" class="active-tool-label">{{label}}</span></button
         ></template>
       </Canvas>
       <aside ref="inspector" class="right" v-if="!preview">
@@ -1106,9 +1107,9 @@ onBeforeUnmount(() => {
 </template><button v-else @click="doc.environment={grid:true,background:'#e9edf3',light:2.1}">编辑环境</button></template>
         <template v-else-if="current">
           <h2>
-            <Box />{{ current.name }}<span class="grow" /><button title="复制 Ctrl D" @click="duplicate">
+            <Box />{{ current.name }}<span class="grow" /><button aria-label="复制" :title="locked ? '对象已锁定，请先解锁' : '复制 · Ctrl / ⌘ + D'" :disabled="locked" @click="duplicate">
               <Copy /></button
-            ><button title="移除实例" @click="remove"><Trash2 /></button>
+            ><button aria-label="移除实例" :title="locked ? '对象已锁定，请先解锁' : '移除实例 · Delete'" :disabled="locked" @click="remove"><Trash2 /></button>
           </h2>
           <div class="inspector-tabs">
           <div class="tabs">

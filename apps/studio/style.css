@@ -649,6 +649,10 @@ canvas {
   background: #263653;
   color: #a9beff;
 }
+.tools .active-tool-label {
+  font-size: 12px;
+  line-height: 1;
+}
 .tools svg.lucide {
   width: 16px;
   height: 16px;
