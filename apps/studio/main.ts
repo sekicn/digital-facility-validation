@@ -1,10 +1,21 @@
 import { createApp } from 'vue'
+import StartupFailure from './StartupFailure.vue'
+import { loadStartup, startupRoute } from './startup'
 import './style.css'
 import './controls.css'
 const params = new URLSearchParams(location.search)
 const id = params.get('view')
-const mobileEntry = window.matchMedia('(max-width: 950px)').matches
-if (params.has('offline')) import('./Viewer.vue').then((m) => createApp(m.default, { id: 'offline', offline: true }).mount('#app'))
-else if (id) import('./Viewer.vue').then((m) => createApp(m.default, { id }).mount('#app'))
-else if (mobileEntry) import('./MobileGate.vue').then((m) => createApp(m.default).mount('#app'))
-else import('./Editor.vue').then((m) => createApp(m.default).mount('#app'))
+const route = startupRoute(location.search, window.matchMedia('(max-width: 950px)').matches)
+function showStartupFailure(){
+ const host=document.querySelector<HTMLElement>('#app')
+ if(!host)return
+ host.replaceChildren()
+ createApp(StartupFailure,{onRetry:()=>window.location.reload()}).mount(host)
+}
+const start=<T>(load:()=>Promise<T>,mount:(module:T)=>void)=>{
+ void loadStartup(load,mount,showStartupFailure)
+}
+if (route==='offline') start(()=>import('./Viewer.vue'),m=>createApp(m.default, { id: 'offline', offline: true }).mount('#app'))
+else if (route==='release') start(()=>import('./Viewer.vue'),m=>createApp(m.default, { id: id! }).mount('#app'))
+else if (route==='mobile') start(()=>import('./MobileGate.vue'),m=>createApp(m.default).mount('#app'))
+else start(()=>import('./Editor.vue'),m=>createApp(m.default).mount('#app'))
