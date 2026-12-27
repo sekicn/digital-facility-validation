@@ -42,6 +42,7 @@ import type { Scene, Model, Asset, Binding } from '../../packages/scene-contract
 import { labels, matchedComparison, type Reading, type DeviceInstance } from '../../packages/data-contract'
 import type { Mode } from './gizmo'
 import { api } from './api'
+import { canReuseOn, reuseBinding, validReuseIdentity } from './binding-reuse'
 import { createReleaseClock, getReleaseState } from './release-status'
 
 interface Workspace {
@@ -171,6 +172,45 @@ function configurationIssue(b?: Binding) {
   if (b.rules?.some(rule => typeof rule.operand !== b.valueType || (b.valueType !== 'number' && rule.op !== 'eq')))
     return '检查优先规则的比较值类型，文本和布尔字段仅支持等于。'
   return ''
+}
+const reuseDialog = ref<HTMLDialogElement>()
+const reuseTargetId = ref('')
+const reuseIdentity = ref('')
+let reuseSourceSignature = ''
+let reuseSceneId = ''
+const reuseTargets = computed(() => {
+ const nodes = doc.value?.nodes ?? []
+ return nodes.filter(node => canReuseOn(node, nodes))
+})
+const reuseReady = computed(() => !!binding.value && !configurationIssue(binding.value))
+const reuseSourceLabel = computed(() => sources.value.find(source => source.id === binding.value?.sourceVersion)?.label)
+const reuseIdentityValid = computed(() => !!binding.value && validReuseIdentity(reuseIdentity.value, binding.value))
+function openReuseBinding() {
+ if (!doc.value || preview.value || !reuseReady.value || !reuseTargets.value.length) return
+ reuseSceneId = doc.value.sceneId
+ reuseSourceSignature = JSON.stringify(binding.value)
+ reuseTargetId.value = ''
+ reuseIdentity.value = ''
+ reuseDialog.value?.showModal()
+}
+async function applyBindingReuse() {
+ const scene = doc.value
+ const sourceBinding = binding.value
+ const target = reuseTargets.value.find(node => node.id === reuseTargetId.value)
+ if (!scene || preview.value || !sourceBinding || !target || !reuseIdentityValid.value ||
+     scene.sceneId !== reuseSceneId || JSON.stringify(sourceBinding) !== reuseSourceSignature || !reuseReady.value) {
+  reuseDialog.value?.close()
+  feedback('绑定或目标已变化，请重新选择')
+  return
+ }
+ const copy = reuseBinding(sourceBinding, target, reuseIdentity.value, uid)
+ scene.bindings.push(copy)
+ target.bindingId = copy.id
+ pickNode(target.id)
+ reuseDialog.value?.close()
+ await nextTick()
+ tab.value = '数据绑定'
+ feedback('已应用到草稿 · 待测试映射')
 }
 const mappingIssue = computed(() => configurationIssue(binding.value))
 const bindingMode=computed(()=>sources.value.find(s=>s.id===binding.value?.sourceVersion)?.mode)
@@ -980,6 +1020,32 @@ onBeforeUnmount(() => {
     </header>
     <ConfirmDialog ref="confirmDialog" />
     <PromptDialog ref="promptDialog" />
+    <dialog ref="reuseDialog" class="app-dialog" aria-labelledby="binding-reuse-title" @close="reuseIdentity = ''">
+      <h2 id="binding-reuse-title">复用数据绑定配置</h2>
+      <form v-if="binding" @submit.prevent="applyBindingReuse">
+        <label>目标对象<select v-model="reuseTargetId" required>
+          <option disabled value="">选择一个未绑定对象</option>
+          <option v-for="node in reuseTargets" :key="node.id" :value="node.id">{{ [...parents(node).reverse(), node].map(item => item.name).join(' / ') }}</option>
+        </select></label>
+        <label>目标外部设备 ID<input v-model.trim="reuseIdentity" required maxlength="80" autocomplete="off" /></label>
+        <p v-if="reuseIdentity && !reuseIdentityValid" class="mapping-hint">请输入有效且与源设备不同的 ID。</p>
+        <dl class="publish-check">
+          <dt>数据源</dt><dd>{{ reuseSourceLabel }}</dd>
+          <dt>主指标</dt><dd>{{ binding.label }} {{ binding.unit }} · {{ binding.fieldPath }}</dd>
+          <template v-for="(field, index) in binding.fields" :key="index">
+            <dt>附加字段</dt><dd>{{ field.label }} {{ field.unit }} · {{ field.fieldPath || '根值' }}</dd>
+          </template>
+          <dt v-if="binding.itemsPath">集合路径</dt><dd v-if="binding.itemsPath">{{ binding.itemsPath }}</dd>
+          <dt v-if="binding.deviceIdPath">设备 ID 路径</dt><dd v-if="binding.deviceIdPath">{{ binding.deviceIdPath }}</dd>
+          <dt v-if="binding.sourceTimestampPath">时间路径</dt><dd v-if="binding.sourceTimestampPath">{{ binding.sourceTimestampPath }}</dd>
+        </dl>
+        <p class="mapping-hint">同时复用字段类型、有效期与状态规则。应用后为待测试，可在编辑器撤销。</p>
+        <div class="dialog-actions">
+          <button type="button" @click="reuseDialog?.close()">取消</button>
+          <button type="submit" class="primary" :disabled="!reuseIdentityValid || !reuseTargetId">应用到草稿</button>
+        </div>
+      </form>
+    </dialog>
     <AssetDiff ref="assetDiff" @migrate="applyMigration" />
     <dialog ref="projects" class="app-dialog project-dialog" aria-labelledby="projects-title"><h2 id="projects-title">场景管理</h2>
       <div class="row"><button @click="action(()=>newScene())"><Plus/>新场景</button><button @click="action(()=>newScene(doc!.sceneId))"><Copy/>复制当前</button></div>
@@ -1272,6 +1338,8 @@ onBeforeUnmount(() => {
               <h3>{{ tab === '详情' ? '详情卡片' : bindingProtocol === 'rest' ? 'REST 数据绑定' : '实时数据绑定' }}</h3>
             <button v-if="isOwner" class="outline" @click="sourceDialog?.showModal()"><Settings2/>管理数据源</button>
             <Choice v-if="presets.length" label="复用设备档案" :model-value="-1" @update:model-value="reuse" :options="[{value:-1,label:'选择档案'},...presets.map((p,i)=>({label:p.name,value:i}))]"/>
+            <button v-if="tab === '数据绑定' && reuseReady" class="outline" :disabled="!reuseTargets.length"
+              :title="reuseTargets.length ? undefined : '当前场景没有可编辑的未绑定对象'" @click="openReuseBinding"><Copy />复用数据绑定配置</button>
             <template v-if="devices.length"><Choice label="从设备目录绑定" :model-value="binding?.deviceInstanceId??''" @update:model-value="reuseDevice" :options="[{value:'',label:'选择设备实例'},...devices.map(d=>({value:d.id,label:d.displayAlias}))]"/></template>
             <p v-if="!source&&!binding" class="mapping-hint">{{ isOwner ? '先在「管理数据源」中登记已批准的来源。' : '请联系 Owner 登记数据源。' }}</p>
             <button v-else-if="!binding" class="primary" @click="bind"><Database/>绑定设备</button>
