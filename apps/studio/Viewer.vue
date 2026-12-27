@@ -973,7 +973,7 @@ onBeforeUnmount(() => {
         <button type="button" @click="ledgerDialog?.close()">关闭</button>
       </div>
       <p class="ledger-scope">当前授权范围：{{ ledgerScope }} · 只读当前截面</p>
-      <search class="ledger-filters" aria-label="台账筛选">
+      <form class="ledger-filters" role="search" aria-label="台账筛选" @submit.prevent>
         <label for="ledger-search">搜索对象、路径、别名或指标</label>
         <input id="ledger-search" name="query" type="search" v-model="ledgerQuery" autocomplete="off" autofocus />
         <label for="ledger-binding">绑定状态</label>
@@ -987,7 +987,7 @@ onBeforeUnmount(() => {
           <option value="no_data">无数据</option><option value="error">数据错误</option><option value="unauthorized">未授权</option>
         </select>
         <button type="button" @click="resetLedgerFilters">清除筛选</button>
-      </search>
+      </form>
       <div class="ledger-summary">当前空间 {{ ledgerSummary.scopeTotal }} 台 · 筛选 {{ ledgerSummary.shown }} 台 · 已绑定 {{ ledgerSummary.bound }} · 未绑定 {{ ledgerSummary.unbound }} · 异常 {{ ledgerSummary.attention }}</div>
       <div v-if="filteredLedger.length" class="ledger-table-wrapper" tabindex="0" role="region" aria-labelledby="ledger-table-caption">
         <table>
