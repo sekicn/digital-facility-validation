@@ -694,6 +694,35 @@ canvas {
   color: #a9beff;
   font-weight: 600;
 }
+.standard-views {
+  position: relative;
+}
+.standard-view-menu {
+  position: absolute;
+  z-index: 8;
+  top: 38px;
+  left: 0;
+  width: 240px;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+  box-shadow: var(--shadow);
+}
+.standard-view-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 8px 0;
+}
+.standard-view-actions button {
+  min-height: 36px;
+}
+.standard-view-menu > small {
+  display: block;
+  color: var(--muted);
+  line-height: 1.5;
+}
 .bookmarks {
   position: relative;
 }

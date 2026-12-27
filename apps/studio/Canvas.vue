@@ -3,6 +3,9 @@ import Choice from './Choice.vue'
 import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { createEngine, type Engine } from '../../packages/scene-engine'
 import { layoutSelection, type LayoutOperation } from '../../packages/scene-engine/layout'
+import { ancestors } from '../../packages/scene-engine/tree'
+import { visibleSceneNodes } from '../../packages/scene-contract/visibility'
+import { cameraForStandardView, type StandardViewKind } from './standard-view'
 import type { Model, Scene } from '../../packages/scene-contract'
 import { labels, type Readings } from '../../packages/data-contract'
 import {
@@ -82,6 +85,8 @@ const assetStatus=computed(()=>{
 })
 const snap = ref(true)
 const quality = ref<'eco' | 'balanced' | 'detail'>('balanced')
+const viewScope = ref<'visible' | 'selection'>('visible')
+const viewScopes = [{ value: 'visible', label: '当前可见场景' }, { value: 'selection', label: '选中对象' }] as const
 const qualityNames = { eco: '流畅', balanced: '均衡', detail: '精细' } as const
 const motionQuery = matchMedia('(prefers-reduced-motion: reduce)')
 const reduceMotion = ref(motionQuery.matches)
@@ -155,7 +160,10 @@ function cycleQuality() {
   quality.value = quality.value === 'balanced' ? 'detail' : quality.value === 'detail' ? 'eco' : 'balanced'
 }
 watch([quality, reduceMotion, cruise], configureView, { flush: 'sync' })
-watch(() => props.selected, stopCruise)
+watch(() => props.selected, id => {
+  stopCruise()
+  if (!id) viewScope.value = 'visible'
+})
 const host = ref<HTMLElement>()
 const toolbar = ref<HTMLElement>()
 const problem = ref('')
@@ -366,11 +374,49 @@ function layout(operation: LayoutOperation) {
     emit('notice', (error as Error).message)
   }
 }
-function top() {
+const standardViewLabels = { top: '顶视', front: '正视', side: '侧视', iso: '斜俯视' } as const
+function standardView(kind: StandardViewKind) {
   if (!engine) return
-  const { camera, controls } = engine
-  camera.position.copy(controls.target).add(new Vector3(0, 12, 0.001))
-  controls.update()
+  stopCruise()
+  const visible = visibleSceneNodes(props.nodes)
+  let candidates = visible
+  if (viewScope.value === 'selection') {
+    if (!selectionIds.value.length) {
+      emit('notice', '请先选择要观察的对象')
+      return
+    }
+    const selected = new Set(selectionIds.value)
+    candidates = visible.filter(node => selected.has(node.id) || ancestors(node, visible).some(parent => selected.has(parent.id)))
+    if (!candidates.length) {
+      emit('notice', '选中对象当前不可见，请调整范围或显示对象')
+      return
+    }
+  }
+  const box = new Box3()
+  let found = false
+  for (const node of candidates) {
+    const root = engine.roots.get(node.id)
+    if (root?.children.length) {
+      box.expandByObject(root)
+      found = true
+    }
+  }
+  if (candidates.length && (!found || box.isEmpty())) {
+    emit('notice', '模型尚未载入，暂时无法适配标准视角')
+    return
+  }
+  try {
+    const bounds = found && !box.isEmpty() ? { min: box.min.toArray(), max: box.max.toArray() } : null
+    const view = cameraForStandardView(kind, bounds, engine.camera.aspect, engine.camera.fov)
+    engine.applyCamera(view)
+    const scope = viewScope.value === 'selection' ? '选中对象' : '当前可见场景'
+    emit('notice', standardViewLabels[kind] + ' · ' + scope + (view.fallback ? ' · 空场景默认范围' : ''))
+  } catch (error) {
+    emit('notice', (error as Error).message)
+  }
+}
+function top() {
+  standardView('top')
 }
 function locate(id: string) {
   stopCruise()
@@ -415,7 +461,21 @@ defineExpose({ focus, locate, stopCruise, currentCamera, applyView: (state: Scen
       <i v-if="mode" /><button :title="presentation ? '聚焦' : '聚焦 · F'" aria-label="聚焦" @click="focus" :disabled="!selected || locked || !!problem">
         <Crosshair />
       </button>
-      <button title="全景" @click="engine?.fit()"><Scan/></button><button title="顶视图" @click="top" :disabled="!!problem"><PanelTop /></button>
+      <button title="全景" @click="engine?.fit()"><Scan/></button>
+      <details v-if="mode" class="standard-views" @keydown.esc.stop="closeBookmarks" @focusout="leaveBookmarks">
+        <summary title="标准视角">标准视角</summary>
+        <div class="standard-view-menu">
+          <Choice compact label="观察范围" v-model="viewScope" :options="viewScopes" />
+          <div class="standard-view-actions" role="group" aria-label="标准投影方向">
+            <button type="button" title="+Y 顶视" @click="standardView('top')">顶视</button>
+            <button type="button" title="+Z 正视" @click="standardView('front')">正视</button>
+            <button type="button" title="+X 侧视" @click="standardView('side')">侧视</button>
+            <button type="button" title="等轴斜俯视" @click="standardView('iso')">斜俯视</button>
+          </div>
+          <small>保持透视投影与 Y 向上，仅临时观察，不修改默认视角或书签。</small>
+        </div>
+      </details>
+      <button v-else title="顶视图" @click="top" :disabled="!!problem"><PanelTop /></button>
       <button title="默认视角" @click="engine?.reset()" :disabled="!!problem"><House /></button>
       <button title="记住视角" aria-label="记住视角" v-if="mode" @click="saveCamera" :disabled="!!problem"><Camera /></button>
       <button title="保存相机书签" aria-label="保存相机书签" v-if="mode" @click="saveBookmark" :disabled="!!problem"><BookmarkPlus /></button>
