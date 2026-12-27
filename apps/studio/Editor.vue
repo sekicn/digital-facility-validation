@@ -348,6 +348,21 @@ const paths = {
   sourceTimestampPath: '时间路径（可空）',
   fieldPath: '读数字段路径',
 }
+const advancedPaths = {
+  itemsPath: paths.itemsPath,
+  deviceIdPath: paths.deviceIdPath,
+  sourceTimestampPath: paths.sourceTimestampPath,
+}
+const advancedConfigured = computed(() => {
+ const b=binding.value
+ return !!b&&(b.itemsPath!=='/items'||b.deviceIdPath!=='/id'||b.sourceTimestampPath!=='/time'||b.maxAgeSeconds!==300)
+})
+const detailConfigured = computed(() => {
+ const b=binding.value
+ if(!b)return false
+ const defaultPrecision=b.sourceVersion===defaultSource.value?1:undefined
+ return !!(b.note||b.fields?.length||b.rules?.length||b.links?.length)||b.precision!==defaultPrecision
+})
 const pathExamples = {
   itemsPath: '/items',
   deviceIdPath: '/id',
@@ -1196,29 +1211,37 @@ onBeforeUnmount(() => {
             <button v-else-if="!binding" class="primary" @click="bind"><Database/>绑定设备</button>
             <p v-if="source && !binding" class="mapping-hint">绑定后，点击「测试映射」核对读数和状态。</p>
             <template v-else-if="binding">
-              <template v-if="tab === '数据绑定'"
-                ><label
-                  >外部设备 ID<input v-model.trim="binding.externalDeviceId" placeholder="例如 A"
-                /></label>
+              <section v-if="tab === '数据绑定'" class="binding-step">
+                <h3><span class="step-number" aria-hidden="true">1</span>选择来源与设备</h3>
+                <label>外部设备 ID<input v-model.trim="binding.externalDeviceId" placeholder="例如 A" /></label>
                 <Choice label="数据源" v-model="binding.sourceVersion" :options="[{value:null,label:'待配置凭证'},...sources.map(s=>({value:s.id,label:s.label}))]"/>
-              <p v-if="binding.sourceVersion===defaultSource" class="mapping-hint">本机测试来源 · 默认值只是配置起点。请按当前接口响应核对设备 ID、字段路径、单位与阈值。</p>
-              <h3 class="section">字段映射</h3>
-              <p class="mapping-hint"><template v-if="bindingMode!=='device'">返回根数组时，集合路径留空。</template>设备和读数路径从单条记录开始，用 / 分隔层级。</p>
-              <details class="mapping-example">
-                <summary>JSON 路径示例</summary>
-                <pre>{
+                <p v-if="binding.sourceVersion===defaultSource" class="mapping-hint">本机测试来源 · 默认值只是配置起点。请按当前接口响应核对设备 ID、字段路径、单位与阈值。</p>
+              </section>
+              <section :class="{ 'binding-step': tab === '数据绑定' }">
+              <template v-if="tab === '数据绑定'">
+                <h3><span class="step-number" aria-hidden="true">2</span>填写读数与显示</h3>
+                <p class="mapping-hint"><template v-if="bindingMode!=='device'">返回根数组时，集合路径留空。</template>设备和读数路径从单条记录开始，用 / 分隔层级。</p>
+                <label>读数字段路径<input v-model.trim="binding.fieldPath" :placeholder="pathExamples.fieldPath" /></label>
+                <details class="mapping-example">
+                  <summary>JSON 路径示例</summary>
+                  <pre>{
   "items": [{
     "id": "A",
     "time": "2026-01-01T00:00:00Z",
     "metrics": { "temperature": 24.1 }
   }]
 }</pre>
-                <p>集合 /items · 设备 /id · 读数 /metrics/temperature</p>
-                <small>仅说明结构，不是实时数据；实际可用字段以接口响应为准。</small>
-              </details>
-                <label v-for="(label, k) of paths" :key="k" v-show="k!=='itemsPath'||bindingMode!=='device'"
-                  >{{ label }}<input v-model.trim="binding[k]" :placeholder="pathExamples[k]"
-                /></label>
+                  <p>集合 /items · 设备 /id · 读数 /metrics/temperature</p>
+                  <small>仅说明结构，不是实时数据；实际可用字段以接口响应为准。</small>
+                </details>
+                <details class="binding-advanced">
+                  <summary>高级路径与有效期 <small v-if="advancedConfigured" class="binding-configured">已配置</small></summary>
+                  <p class="mapping-hint">通常保留默认值。仅在实际接口结构或数据时效要求不同的时候修改。</p>
+                  <label v-for="(label, k) of advancedPaths" :key="k" v-show="k!=='itemsPath'||bindingMode!=='device'"
+                    >{{ label }}<input v-model.trim="binding[k]" :placeholder="pathExamples[k]"
+                  /></label>
+                  <label>有效期（秒）<input type="number" min="2" max="86400" v-model.number="binding.maxAgeSeconds" /></label>
+                </details>
               </template>
               <h3 class="section" v-if="tab === '数据绑定'">只读详情</h3>
               <label>卡片标题<input v-model="binding.title" /></label>
@@ -1237,7 +1260,7 @@ onBeforeUnmount(() => {
               <p v-else-if="binding.valueType==='number' && Number.isFinite(binding.threshold)" class="threshold-note">
                 {{binding.label || '读数'}} ≥ {{binding.threshold}} {{binding.unit}} 时显示越限
               </p>
-              <details><summary>详情布局与状态规则</summary>
+              <details><summary>详情布局与状态规则 <small v-if="detailConfigured" class="binding-configured">已配置</small></summary>
                 <label>说明<input v-model.trim="binding.note" maxlength="80" @change="!binding.note&&delete binding.note"/></label>
                 <label>数值小数位<input type="number" min="0" max="8" :value="binding.precision" @change="binding.precision=($event.target as HTMLInputElement).valueAsNumber||0"/></label>
                 <button v-if="(binding.links?.length??0)<8" @click="(binding.links??=[]).push({label:'相关链接',url:'https://'})">添加链接</button>
@@ -1266,9 +1289,9 @@ onBeforeUnmount(() => {
                  <button @click="binding.rules?.splice(i,1)">移除规则</button>
                 </fieldset>
               </details>
-              <label
-                >有效期（秒）<input type="number" min="2" max="86400" v-model.number="binding.maxAgeSeconds"
-              /></label>
+              </section>
+              <section :class="{ 'binding-step': tab === '数据绑定' }">
+              <h3 v-if="tab === '数据绑定'"><span class="step-number" aria-hidden="true">3</span>测试真实映射</h3>
               <p v-if="mappingIssue" id="mapping-issue" class="mapping-issue" role="status">{{ mappingIssue }}</p>
               <p v-if="retestNeeded" id="mapping-retest" class="mapping-issue" role="status">配置已修改，请重新测试。</p>
               <button class="primary mapping-test" :disabled="busy || !!mappingIssue" :aria-describedby="mappingIssue ? 'mapping-issue' : retestNeeded ? 'mapping-retest' : undefined" @click="action(testBinding)">测试映射</button>
@@ -1300,6 +1323,7 @@ onBeforeUnmount(() => {
                 <div><strong>真实响应样本</strong><small>仅含已映射路径 · 已脱敏</small></div>
                 <pre>{{result.diagnostics.sample}}</pre>
                 <small v-if="result.diagnostics.truncated">样本已达 4 KiB，仅显示截断内容。</small>
+              </section>
               </section>
             </template>
           </template>

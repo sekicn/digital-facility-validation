@@ -12,6 +12,7 @@
 - [P1 实际验收范围与证据](docs/P1验收报告.md)
 - [PE15 第三类通用医疗场景实测与简明教程](docs/PE15通用医疗场景验收.md)
 - [PE16 手机只读入口与桌面草稿保护实测](docs/PE16手机只读入口验收.md)
+- [PE17 分步数据绑定与渐进披露实测](docs/PE17分步数据绑定验收.md)
 
 ## 当前能力
 
@@ -93,6 +94,16 @@ npm start
 专项回归使用真实本机 HTTP fixture：循环泵 01/04 分别绑定 A/B 的 `/metrics/dischargePressure`（出口压力，MPa），补充字段为 `/metrics/flowRate`（瞬时流量，m³/h）；缓冲罐 01 绑定 C 的 `/metrics/tankLevel`（液位，%）。测试通过 PUT 改值并检查轮询、SSE、浮签和详情，也分别覆盖压力、流量、液位缺字段。所有数值和阈值仅用于明确标识的测试场景，不代表客户生产配置，Viewer 不含这些行业字段的硬编码值。
 
 新空间样板在同一发布版本上检查 1280×720、1440×900、1920×1080 和 3840×2160 布局，保留正常、告警和缺数据截图。4K 截图只证明布局，不构成目标 GPU 帧率证据。修复前独立复审见 `evidence/PE-independent-audit.md`，最新实测结果见 [PE 验收报告](docs/PE验收报告.md)。
+
+## PE17 分步数据绑定
+
+Editor 数据绑定按“选择来源与设备 → 填写读数与显示 → 测试真实映射”组织。高级路径、有效期、详情和规则使用原生展开区，已有非默认设置显示“已配置”；错误和真实诊断结果保持可见，样本仍只含已映射路径。
+
+```bash
+CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" CHROME_HEADED=1 NODE_ENV=test node --test tests/editor-steps.e2e.mjs
+```
+
+集合/单设备、错误纠正、复杂规则保存重载及既有绑定回归均已实测，详见 [PE17 验收报告](docs/PE17分步数据绑定验收.md)。
 
 ## PE16 手机只读与桌面搭建
 
