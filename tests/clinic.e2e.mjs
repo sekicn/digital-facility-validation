@@ -304,7 +304,7 @@ test(
     const link = await editor.getByLabel('分享链接', { exact: true }).inputValue()
     assert.ok(link.includes('#'))
     const releaseId = new URL(link).searchParams.get('view')
-    await editor.locator('.share button').click()
+    await editor.locator('.share').getByRole('button', { name: '关闭', exact: true }).click()
 
     const viewer = await newPage()
     viewer.setDefaultTimeout(20000)

@@ -380,6 +380,37 @@
   cursor: pointer;
   color: var(--accent);
 }
+.share-copy-status {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.left-footer .release-record {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+.release-record p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+  white-space: normal;
+}
+.release-state {
+  justify-self: start;
+}
+.release-state[data-state='valid'] {
+  color: var(--success);
+}
+.release-state[data-state='expired'] {
+  color: var(--warning);
+}
+.release-state[data-state='revoked'] {
+  color: var(--danger);
+}
 @media (min-width: 1580px) {
   .left .library-panel {
     height: 36vh;

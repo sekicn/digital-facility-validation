@@ -165,7 +165,7 @@ test('PE16 桌面搭建与草稿保留，手机合法发布可读且无令牌不
   await button(editor, '发布只读版').click()
   const link = await editor.getByLabel('分享链接', { exact: true }).inputValue()
   const releaseId = new URL(link).searchParams.get('view')
-  await editor.locator('.share button').click()
+  await editor.locator('.share').getByRole('button', { name: '关闭', exact: true }).click()
   await editor.screenshot({ path: 'evidence/pe16-desktop-editor-1440.png' })
 
   const viewer = await newPage()

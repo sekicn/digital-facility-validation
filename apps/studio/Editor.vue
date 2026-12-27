@@ -297,6 +297,9 @@ const busy = ref(false),
 const error = ref(''),
   saved = ref(''),
   link = ref('')
+const shareInput=ref<HTMLInputElement>(),shareReleaseId=ref('')
+const copyMessage=ref(''),copyFailed=ref(false)
+const shareRelease=computed(()=>releases.value.find(release=>release.id===shareReleaseId.value))
 const selected = ref(''),
   selection = ref<string[]>([]),
   tab = ref('属性'),
@@ -727,6 +730,9 @@ async function publish(confirmed = false) {
   const r = await api<{ id: string; token: string }>('manage/publish', 'POST', {
     revision: doc.value!.revision,scene:doc.value!.sceneId,days:releaseDays.value,
   })
+  shareReleaseId.value=r.id
+  copyMessage.value=''
+  copyFailed.value=false
   link.value = location.origin + '/?view=' + r.id + '#' + r.token
   await load()
 }
@@ -751,10 +757,38 @@ async function confirmDelete(id: string) {
       }
     })
 }
+function closeShare(){
+ link.value=''
+ shareReleaseId.value=''
+ copyMessage.value=''
+ copyFailed.value=false
+}
+async function copyLink(){
+ if(!link.value)return
+ try{
+  if(!navigator.clipboard?.writeText)throw Error('clipboard unavailable')
+  await navigator.clipboard.writeText(link.value)
+  copyFailed.value=false
+  copyMessage.value='已复制只读链接'
+ }catch{
+  copyFailed.value=true
+  copyMessage.value='自动复制失败，已选中链接，请手动复制'
+  shareInput.value?.focus()
+  shareInput.value?.select()
+ }
+}
+function formatExpiry(expires:number){
+ return new Date(expires).toLocaleString('zh-CN',{hour12:false})
+}
+function releaseState(release:Workspace['releases'][number]){
+ if(release.revoked)return {key:'revoked',label:'已撤销',hint:'链接已失效，历史版本仍保留。'}
+ if(release.expires<=Date.now())return {key:'expired',label:'已过期',hint:'已于 '+formatExpiry(release.expires)+' 失效，需要重新发布。'}
+ return {key:'valid',label:'有效',hint:'有效期至 '+formatExpiry(release.expires)+'。获得链接的人可以查看此只读版本。'}
+}
 async function revoke(id: string) {
   if (!await askConfirm('撤销此发布？','确认撤销',true,'已打开的连接也会断开。')) return
   await api('manage/releases/' + id, 'DELETE')
-  if (link.value.includes(id)) link.value = ''
+  if (link.value.includes(id)) closeShare()
   await load()
 }
 async function testBinding() {
@@ -996,15 +1030,19 @@ onBeforeUnmount(() => {
       {{ error }} <button @click="error = ''">关闭</button>
     </div>
     <div class="notice share" v-if="link">
-      分享链接仅此时可复制 · 有效期 {{releaseDays}} 天
+      <span>分享链接仅此时显示 · 仅当前只读版本</span>
+      <small v-if="shareRelease">有效期至 {{formatExpiry(shareRelease.expires)}}</small>
       <input
+        ref="shareInput"
         readonly
         aria-label="分享链接"
         :value="link"
         @focus="($event.target as HTMLInputElement).select()"
       />
-      <a :href="link" target="_blank" rel="noopener">打开看板 ↗</a
-      ><button @click="link = ''">关闭</button>
+      <button @click="closeShare">关闭</button>
+      <button class="primary" @click="copyLink">复制链接</button>
+      <a :href="link" target="_blank" rel="noopener">打开看板 ↗</a>
+      <p v-if="copyMessage" class="share-copy-status" :role="copyFailed?'alert':'status'">{{copyMessage}}</p>
     </div>
     <Viewer v-if="preview&&previewId" :key="previewId" :id="previewId" preview/>
     <main v-else :class="{collapsed}">
@@ -1085,10 +1123,11 @@ onBeforeUnmount(() => {
         <details v-if="isOwner"><summary>发布设置</summary><p>有效期默认 1 天，可设为 1–30 天。发布快照与后续草稿隔离。</p><button @click="openPublish()">打开发布配置</button></details>
         <details v-if="isOwner&&releases.length">
           <summary>发布记录</summary>
-          <div v-for="r of releases" :key="r.id" class="row">
-            <small>{{ r.id.slice(0, 8) }}</small> <span v-if="r.revoked">已撤销</span
-            ><span v-else-if="r.expires < Date.now()">已过期</span
-            ><button v-else @click="action(() => revoke(r.id))">撤销</button>
+          <div v-for="r of releases" :key="r.id" class="row release-record">
+            <small>{{ r.id.slice(0, 8) }}</small>
+            <span class="badge release-state" :data-state="releaseState(r).key">{{releaseState(r).label}}</span>
+            <button v-if="releaseState(r).key==='valid'" @click="action(() => revoke(r.id))">撤销</button>
+            <p>{{releaseState(r).hint}}</p>
           </div>
         </details>
         </div>

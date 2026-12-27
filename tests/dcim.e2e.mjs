@@ -107,7 +107,7 @@ async function publish(page) {
   await button(page, '发布只读版').click()
   const link = await page.getByLabel('分享链接').inputValue()
   assert.ok(link.includes('#'))
-  await page.locator('.share button').click()
+  await page.locator('.share').getByRole('button', { name: '关闭', exact: true }).click()
   return link
 }
 
@@ -402,6 +402,8 @@ test('PE 发布前区分完整配置、当前诊断与静态对象', { timeout: 
   await button(page, '绑定设备').click()
   const guideStep = page.locator('.guide-steps li').nth(1)
   if (await guideStep.getAttribute('data-state') === 'done') issues.push('未测试绑定被引导标为完成')
+  const advancedPaths = page.locator('details').filter({ hasText: '高级路径与有效期' })
+  if (await advancedPaths.getAttribute('open') === null) await advancedPaths.locator('summary').click()
   await page.getByLabel('有效期（秒）', { exact: true }).fill('4')
   await put({}, 'A')
   await button(page, '测试映射').click()
@@ -439,7 +441,7 @@ test('PE 发布前区分完整配置、当前诊断与静态对象', { timeout: 
   await Promise.race([dialog.waitFor(), page.locator('.share').waitFor()])
   if (!await dialog.evaluate(element => element.open)) {
     issues.push('诊断失败没有发布前提示')
-    await page.locator('.share button').click()
+    await page.locator('.share').getByRole('button', { name: '关闭', exact: true }).click()
   } else {
     if (!await dialog.locator('[data-publish-issue=diagnostic]').count()) issues.push('缺少诊断失败发布提示')
     await page.screenshot({ path: 'evidence/pe-publish-diagnostic.png' })

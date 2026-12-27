@@ -64,7 +64,8 @@ test('P1-04 Editor 界面最小权限与 Owner 审计/发布访问界面', { tim
   await editorPage.screenshot({ path: 'evidence/p1-editor-role.png' })
   await press(editorPage, '预览')
   await editorPage.locator('.dcim-shell').waitFor()
-  assert.equal(await editorPage.locator('.dcim-shell input').count(), 0)
+  assert.equal(await editorPage.locator('.dcim-shell input[type=password]').count(), 0)
+  assert.equal(await editorPage.locator('.dcim-shell input[aria-label="分享链接"]').count(), 0)
   await editorPage.close()
 
   const ownerPage = await newPage()

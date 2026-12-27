@@ -210,7 +210,7 @@ test('真实 GLB → 双实例 → REST 映射 → 重启 → SSE → 发布隔�
   async function publish() {
     await press(editor, '发布只读版')
     const link = await editor.getByLabel('分享链接').inputValue()
-    await editor.locator('.share button').click()
+    await editor.locator('.share').getByRole('button', { name: '关闭', exact: true }).click()
     return link
   }
   const link = await publish()

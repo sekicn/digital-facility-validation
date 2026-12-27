@@ -121,7 +121,7 @@ test('AC-02/22 真实创建机房和泵站，共享通用 scene-engine 且无固
     }
     await button(page, '发布只读版').click()
     const link = await page.getByLabel('分享链接').inputValue()
-    await page.locator('.share button').click()
+    await page.locator('.share').getByRole('button', { name: '关闭', exact: true }).click()
     const viewer = await newPage()
     await viewer.goto(link)
     await viewer.locator('footer').filter({ hasText: '已载入 3 / 3' }).waitFor()
@@ -177,7 +177,7 @@ test('PE 场景复制保留当前编辑、标记当前场景并安全恢复旧�
   await button(page, '发布只读版').click()
   const link = await page.getByLabel('分享链接').inputValue()
   const releaseId = new URL(link).searchParams.get('view')
-  await page.locator('.share button').click()
+  await page.locator('.share').getByRole('button', { name: '关闭', exact: true }).click()
   const publicPage = await newPage()
   await publicPage.goto(link)
   await publicPage.locator('.dcim-shell').waitFor()
