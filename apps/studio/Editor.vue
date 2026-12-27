@@ -1201,7 +1201,7 @@ onBeforeUnmount(() => {
                   >外部设备 ID<input v-model.trim="binding.externalDeviceId" placeholder="例如 A"
                 /></label>
                 <Choice label="数据源" v-model="binding.sourceVersion" :options="[{value:null,label:'待配置凭证'},...sources.map(s=>({value:s.id,label:s.label}))]"/>
-              <p v-if="binding.sourceVersion===defaultSource" class="mapping-hint">本机测试来源 · 泵 A/B、缓冲罐 C。默认温度字段为 /metrics/temperature，可改配压力、流量或液位。</p>
+              <p v-if="binding.sourceVersion===defaultSource" class="mapping-hint">本机测试来源 · 默认值只是配置起点。请按当前接口响应核对设备 ID、字段路径、单位与阈值。</p>
               <h3 class="section">字段映射</h3>
               <p class="mapping-hint"><template v-if="bindingMode!=='device'">返回根数组时，集合路径留空。</template>设备和读数路径从单条记录开始，用 / 分隔层级。</p>
               <details class="mapping-example">
