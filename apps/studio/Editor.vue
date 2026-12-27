@@ -702,11 +702,25 @@ async function publish(confirmed = false) {
   link.value = location.origin + '/?view=' + r.id + '#' + r.token
   await load()
 }
+function assetProtection(asset: Asset) {
+  const local = doc.value?.nodes.some(node => node.assetVersionId === asset.id)
+  if (local && dirty.value) return '当前未保存草稿正在使用此版本，请先保存或移除对象。'
+  if (local) return '当前场景正在使用此版本，不能删除。'
+  if (asset.references) return '已有场景草稿、历史版本或发布记录引用此版本，不能删除。'
+  return ''
+}
 async function confirmDelete(id: string) {
-  if (await askConfirm('删除模型文件？','确认删除',true))
+  const asset = assets.value.find(asset => asset.id === id)
+  if (asset && assetProtection(asset)) return
+  if (await askConfirm('删除未引用模型？','确认删除',true,'仅删除当前未引用版本，删除后无法恢复。若刚产生新引用，服务端会拒绝删除。'))
     await action(async () => {
-      await api('manage/assets/' + id, 'DELETE')
-      await load()
+      try {
+        await api('manage/assets/' + id, 'DELETE')
+        await load()
+      } catch (error) {
+        if ((error as {status?:number}).status === 409) throw Error('删除未执行：模型已产生新引用，请刷新后检查。')
+        throw error
+      }
     })
 }
 async function revoke(id: string) {
@@ -1001,10 +1015,11 @@ onBeforeUnmount(() => {
               </p>
               <small :title="a.original_hash??a.hash">SHA-256 {{(a.original_hash??a.hash).slice(0,12)}}…</small>
               <label class="upload">上传新版本 · {{a.name}}<input name="assetVersion" :aria-label="'上传新版本 · '+a.name" type="file" accept=".glb,.zip" :disabled="busy" @change="uploadVersion($event,a)"/></label>
-              <button @click="confirmDelete(a.id)" :disabled="busy"><Trash2 />删除</button>
+              <button @click="confirmDelete(a.id)" :disabled="busy||!!assetProtection(a)" :aria-describedby="assetProtection(a)?'asset-protection-'+a.id:undefined"><Trash2 />删除</button>
               <button @click="action(()=>editAsset(a))">名称和标签</button>
               <a v-if="a.original_hash" :href="'/api/manage/assets/'+a.id+'/original'">原始 ZIP</a>
               <button v-if="assets.filter(version=>(version.asset_root_id??version.id)===(a.asset_root_id??a.id)).length>1" @click="openDiff(a)">版本差异</button>
+              <small v-if="assetProtection(a)" class="asset-protection" :id="'asset-protection-'+a.id">{{assetProtection(a)}}</small>
             </details>
           </article>
         </div>
