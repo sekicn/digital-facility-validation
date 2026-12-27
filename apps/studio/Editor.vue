@@ -577,6 +577,16 @@ function moveBookmark(id:string,offset:-1|1){
  bookmarks.splice(target,0,bookmark)
  feedback('已调整汇报顺序：'+bookmark.name)
 }
+function updateBookmark(id:string,value:{description?:string;dwellSeconds?:number}){
+ const bookmark=doc.value?.cameraBookmarks?.find(item=>item.id===id)
+ if(!bookmark)return
+ if('description' in value){
+  if(value.description)bookmark.description=value.description
+  else delete bookmark.description
+ }
+ if(value.dwellSeconds!==undefined)bookmark.dwellSeconds=value.dwellSeconds
+ feedback('已更新汇报讲解配置：'+bookmark.name)
+}
 const locked=computed(()=>!!current.value&&[current.value,...parents(current.value)].some(n=>n.locked))
 const hidden=computed(()=>!!current.value&&[current.value,...parents(current.value)].some(n=>n.hidden))
 function commitTransform(value:Partial<Model>){
@@ -1165,6 +1175,7 @@ onBeforeUnmount(() => {
         @bookmark-save="saveBookmark"
         @bookmark-delete="deleteBookmark"
         @bookmark-move="moveBookmark"
+        @bookmark-update="updateBookmark"
         @notice="feedback"
       >
         <template v-if="!preview"

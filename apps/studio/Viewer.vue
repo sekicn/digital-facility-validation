@@ -7,6 +7,7 @@ import './display.css'
 import { disconnectReadings, refreshReadings } from './readings'
 import Canvas from './Canvas.vue'
 import Choice from './Choice.vue'
+import { createStoryPlayback, storyDwellSeconds, type StoryPlaybackState } from './story-playback'
 import {
   Activity,
   CircleCheck, Unplug,
@@ -21,6 +22,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Presentation,
+  Play,
+  Pause,
+  RotateCcw,
   Search,
   Folder,
   ChevronLeft,
@@ -44,10 +48,28 @@ const objectQuery = ref('')
 const objectFilter = ref<'bound' | 'attention' | 'all'>('bound')
 const groupFilter = ref('')
 const showHint = ref(true)
-const storyActive = ref(false)
-const storyIndex = ref(0)
+const storyState = ref<StoryPlaybackState>({ status: 'idle', index: 0, remainingMs: 0 })
 const storyOrigin = ref<Scene['defaultCamera']>()
 const storyBookmarks = computed(() => doc.value?.cameraBookmarks ?? [])
+const storyActive = computed(() => storyState.value.status !== 'idle')
+const storyIndex = computed(() => storyState.value.index)
+const storyBookmark = computed(() => storyBookmarks.value[storyIndex.value])
+const storyRemainingSeconds = computed(() => Math.ceil(storyState.value.remainingMs / 1000))
+const storyPlayback = createStoryPlayback({
+  now: () => Date.now(),
+  setTimeout: (callback, delay) => window.setTimeout(callback, delay),
+  clearTimeout: handle => window.clearTimeout(handle as number),
+}, {
+  onStation(index) {
+    const bookmark = storyBookmarks.value[index]
+    if (!bookmark) return
+    canvas.value?.stopCruise()
+    canvas.value?.applyView(bookmark)
+  },
+  onState(value) {
+    storyState.value = value
+  },
+})
 const now = ref(new Date())
 let stream: EventSource | undefined
 let disposed = false
@@ -313,24 +335,23 @@ function fullscreenChanged() {
   }
 }
 function goStory(index: number) {
-  const bookmark = storyBookmarks.value[index]
-  if (!storyActive.value || !bookmark) return
-  canvas.value?.stopCruise()
-  storyIndex.value = index
-  canvas.value?.applyView(bookmark)
+  storyPlayback.go(index)
 }
 function startStory() {
   const origin = canvas.value?.currentCamera()
   if (!origin || storyBookmarks.value.length < 2) return
   storyOrigin.value = origin
-  storyActive.value = true
-  goStory(0)
+  storyPlayback.start(storyBookmarks.value)
+}
+function toggleStoryPlayback() {
+  if (storyState.value.status === 'playing') storyPlayback.pause()
+  else if (storyState.value.status === 'paused') storyPlayback.resume()
+  else if (storyState.value.status === 'completed') storyPlayback.start(storyBookmarks.value)
 }
 function endStory() {
-  storyActive.value = false
+  storyPlayback.stop()
   if (storyOrigin.value) canvas.value?.applyView(storyOrigin.value)
   storyOrigin.value = undefined
-  storyIndex.value = 0
 }
 function viewerKeys(event: KeyboardEvent) {
   const target = event.target
@@ -441,6 +462,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  storyPlayback.dispose()
   clearTimeout(retry)
   clearInterval(clock)
   stream?.close()
@@ -507,14 +529,19 @@ onBeforeUnmount(() => {
         @pick="select"
         @interact="showHint = false"
       >
-        <button :disabled="storyBookmarks.length < 2" :title="storyBookmarks.length < 2 ? '至少保存两个相机书签后开始汇报' : '按保存顺序依次汇报，Esc 结束'" @click="startStory"><Presentation />汇报演示</button>
+        <button :disabled="storyBookmarks.length < 2" :title="storyBookmarks.length < 2 ? '至少保存两个相机书签后开始汇报' : '按保存顺序自动汇报，Esc 结束'" @click="startStory"><Presentation />汇报演示</button>
       </Canvas>
-      <section v-if="storyActive" class="dcim-story-controls" aria-label="汇报演示">
+      <section v-if="storyActive" class="dcim-story-controls" aria-label="汇报演示" :data-playback="storyState.status">
         <span class="story-progress">第 {{ storyIndex + 1 }} / {{ storyBookmarks.length }} 站</span>
-        <strong class="story-title">{{ storyBookmarks[storyIndex]?.name }}</strong>
+        <strong class="story-title">{{ storyBookmark?.name }}</strong>
+        <small v-if="storyState.status==='playing'" class="story-playback-state">自动播放 · 本站 {{ storyBookmark ? storyDwellSeconds(storyBookmark) : 0 }} 秒</small>
+        <small v-else-if="storyState.status==='paused'" class="story-playback-state">已暂停 · 剩余 {{ storyRemainingSeconds }} 秒</small>
+        <small v-else class="story-playback-state">演示完成 · 停在末站</small>
         <button :disabled="storyIndex===0" @click="goStory(storyIndex-1)"><ChevronLeft />上一站</button>
+        <button class="story-play-toggle" @click="toggleStoryPlayback"><Pause v-if="storyState.status==='playing'" /><Play v-else-if="storyState.status==='paused'" /><RotateCcw v-else />{{ storyState.status==='playing'?'暂停':storyState.status==='paused'?'继续':'重新演示' }}</button>
         <button :disabled="storyIndex===storyBookmarks.length-1" :title="storyIndex===storyBookmarks.length-1?'已到最后一站，可结束演示':''" @click="goStory(storyIndex+1)">下一站<ChevronRight /></button>
         <button class="story-end" @click="endStory">结束演示</button>
+        <p v-if="storyBookmark?.description" class="story-description">{{ storyBookmark.description }}</p>
       </section>
       <div v-if="showHint" class="dcim-scene-label"><small>拖动旋转 · 滚轮缩放 · 双击聚焦 · F 全屏</small></div>
       <button class="dcim-list-toggle" :aria-label="listOpen ? '收起对象列表' : '展开对象列表'" :title="listOpen ? '收起对象列表' : '展开对象列表'" @click="listOpen = !listOpen">

@@ -159,6 +159,16 @@
             "additionalItems": false,
             "minItems": 3,
             "maxItems": 3
+          },
+          "description": {
+            "maxLength": 240,
+            "pattern": "^[^<>\\x00-\\x1f]*$",
+            "type": "string"
+          },
+          "dwellSeconds": {
+            "minimum": 2,
+            "maximum": 60,
+            "type": "integer"
           }
         }
       }

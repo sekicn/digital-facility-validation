@@ -21,6 +21,7 @@ import {
 import { Box3, Vector3 } from 'three'
 import type { Mode, mountGizmo } from './gizmo'
 import { mountToolbar } from './toolbar'
+import { storyDwellSeconds } from './story-playback'
 
 const props = defineProps<{
   nodes: Model[]
@@ -49,6 +50,7 @@ const emit = defineEmits<{
   bookmarkSave: [value: Scene['defaultCamera']]
   bookmarkDelete: [id: string]
   bookmarkMove: [id: string, offset: -1 | 1]
+  bookmarkUpdate: [id: string, value: { description?: string; dwellSeconds?: number }]
   notice: [message: string]
   interact: []
 }>()
@@ -290,6 +292,16 @@ function applyBookmark(bookmark: NonNullable<Scene['cameraBookmarks']>[number]) 
   engine?.applyCamera(bookmark)
   emit('notice', '已应用相机书签：' + bookmark.name)
 }
+function updateBookmarkDescription(bookmark: NonNullable<Scene['cameraBookmarks']>[number], event: Event) {
+  const value = (event.target as HTMLInputElement).value.trim()
+  emit('bookmarkUpdate', bookmark.id, { description: value || undefined })
+}
+function updateBookmarkDwell(bookmark: NonNullable<Scene['cameraBookmarks']>[number], event: Event) {
+  const input = event.target as HTMLInputElement
+  const dwellSeconds = Math.min(60, Math.max(2, Math.round(input.valueAsNumber || storyDwellSeconds({}))))
+  input.value = String(dwellSeconds)
+  emit('bookmarkUpdate', bookmark.id, { dwellSeconds })
+}
 function focus() {
   engine?.focus(props.selected)
 }
@@ -376,11 +388,18 @@ defineExpose({ focus, stopCruise, currentCamera, applyView: (state: Scene['defau
         <summary title="相机书签">相机书签</summary>
         <div class="bookmark-list">
           <p v-if="!bookmarks?.length">尚未保存书签</p>
-          <div v-for="(bookmark, index) in bookmarks" :key="bookmark.id" class="bookmark-row">
-            <button :aria-label="bookmark.name" @click="applyBookmark(bookmark)"><span class="bookmark-order" aria-hidden="true">{{ index + 1 }}</span>{{ bookmark.name }}</button>
-            <button v-if="mode" :data-bookmark-move="bookmark.id + ':-1'" :aria-label="'上移相机书签 ' + bookmark.name" :title="index===0?'已是第一站':'上移相机书签 ' + bookmark.name" :disabled="index===0" @click="reorderBookmark(bookmark, -1, $event)"><ArrowUp /></button>
-            <button v-if="mode" :data-bookmark-move="bookmark.id + ':1'" :aria-label="'下移相机书签 ' + bookmark.name" :title="index===(bookmarks?.length??0)-1?'已是最后一站':'下移相机书签 ' + bookmark.name" :disabled="index===(bookmarks?.length??0)-1" @click="reorderBookmark(bookmark, 1, $event)"><ArrowDown /></button>
-            <button v-if="mode" :aria-label="'删除相机书签 ' + bookmark.name" :title="'删除相机书签 ' + bookmark.name" @click="emit('bookmarkDelete', bookmark.id)"><X /></button>
+          <small v-if="mode && bookmarks?.length" class="bookmark-help">按顺序自动汇报 · 默认每站 5 秒</small>
+          <div v-for="(bookmark, index) in bookmarks" :key="bookmark.id" class="bookmark-item">
+            <div class="bookmark-row">
+              <button :aria-label="bookmark.name" @click="applyBookmark(bookmark)"><span class="bookmark-order" aria-hidden="true">{{ index + 1 }}</span>{{ bookmark.name }}</button>
+              <button v-if="mode" :data-bookmark-move="bookmark.id + ':-1'" :aria-label="'上移相机书签 ' + bookmark.name" :title="index===0?'已是第一站':'上移相机书签 ' + bookmark.name" :disabled="index===0" @click="reorderBookmark(bookmark, -1, $event)"><ArrowUp /></button>
+              <button v-if="mode" :data-bookmark-move="bookmark.id + ':1'" :aria-label="'下移相机书签 ' + bookmark.name" :title="index===(bookmarks?.length??0)-1?'已是最后一站':'下移相机书签 ' + bookmark.name" :disabled="index===(bookmarks?.length??0)-1" @click="reorderBookmark(bookmark, 1, $event)"><ArrowDown /></button>
+              <button v-if="mode" :aria-label="'删除相机书签 ' + bookmark.name" :title="'删除相机书签 ' + bookmark.name" @click="emit('bookmarkDelete', bookmark.id)"><X /></button>
+            </div>
+            <div v-if="mode" class="bookmark-config">
+              <label>重点讲解（可选）<input type="text" :aria-label="'重点讲解 ' + bookmark.name" :value="bookmark.description ?? ''" maxlength="240" placeholder="本站的汇报重点" @change="updateBookmarkDescription(bookmark, $event)" /></label>
+              <label>停留秒数<input type="number" :aria-label="'停留秒数 ' + bookmark.name" :value="storyDwellSeconds(bookmark)" min="2" max="60" step="1" @change="updateBookmarkDwell(bookmark, $event)" /></label>
+            </div>
           </div>
         </div>
       </details>

@@ -484,6 +484,7 @@
   left: 50%;
   transform: translateX(-50%);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   max-width: calc(100% - 24px);
@@ -507,6 +508,24 @@
   overflow: hidden;
   color: var(--ink);
   text-overflow: ellipsis;
+}
+.dcim-story-controls .story-playback-state {
+  color: var(--muted);
+  font-size: var(--display-caption);
+}
+.dcim-story-controls .story-play-toggle {
+  color: var(--dcim-cyan);
+}
+.dcim-story-controls .story-description {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 4px 8px 6px;
+  border-top: 1px solid var(--dcim-line);
+  color: var(--ink);
+  font-size: var(--display-body);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .dcim-story-controls .story-end {
   color: var(--warning);

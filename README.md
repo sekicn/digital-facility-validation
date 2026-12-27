@@ -20,6 +20,7 @@
 - [PE22 启动分包失败处理与待验边界](docs/PE22启动分包失败处理.md)
 - [PE23 发布记录到期状态时钟](docs/PE23发布记录到期时钟.md)
 - [PE24 草稿存储异常完成保护](docs/PE24草稿存储异常恢复.md)
+- [PE25 智能汇报编排首个可见切片](docs/PE25智能汇报编排.md)
 
 ## 当前能力
 
@@ -101,6 +102,17 @@ npm start
 专项回归使用真实本机 HTTP fixture：循环泵 01/04 分别绑定 A/B 的 `/metrics/dischargePressure`（出口压力，MPa），补充字段为 `/metrics/flowRate`（瞬时流量，m³/h）；缓冲罐 01 绑定 C 的 `/metrics/tankLevel`（液位，%）。测试通过 PUT 改值并检查轮询、SSE、浮签和详情，也分别覆盖压力、流量、液位缺字段。所有数值和阈值仅用于明确标识的测试场景，不代表客户生产配置，Viewer 不含这些行业字段的硬编码值。
 
 新空间样板在同一发布版本上检查 1280×720、1440×900、1920×1080 和 3840×2160 布局，保留正常、告警和缺数据截图。4K 截图只证明布局，不构成目标 GPU 帧率证据。修复前独立复审见 `evidence/PE-independent-audit.md`，最新实测结果见 [PE 验收报告](docs/PE验收报告.md)。
+
+## PE25 智能汇报编排
+
+相机书签可按顺序作为汇报站点。Editor 的“相机书签”菜单可为每站填写可选重点讲解和 2–60 秒停留时间，默认 5 秒；旧书签无需迁移。保存并重新发布后，配置进入不可变只读清单。
+
+Viewer 点击“汇报演示”自动按顺序切换镜头，可暂停/继续、手动前后切站；末站停止，可重新演示。结束演示或按 Esc 恢复进入前相机，演示与环绕巡航互斥。实际浏览器验收仍待执行，详见 [PE25 验收记录](docs/PE25智能汇报编排.md)。
+
+```bash
+NODE_ENV=test node --test tests/story-playback.test.mjs tests/p1-editor.test.mjs
+npm run typecheck
+```
 
 ## PE20 WebGL 上下文恢复
 

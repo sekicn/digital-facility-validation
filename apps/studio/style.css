@@ -710,7 +710,7 @@ canvas {
   z-index: 8;
   top: 38px;
   right: 0;
-  width: 220px;
+  width: 280px;
   padding: 6px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
@@ -727,6 +727,30 @@ canvas {
   flex: 1;
   justify-content: flex-start;
   overflow-wrap: anywhere;
+}
+.bookmark-help {
+  display: block;
+  padding: 4px 6px 8px;
+  color: var(--muted);
+}
+.bookmark-item + .bookmark-item {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.bookmark-config {
+  display: grid;
+  gap: 8px;
+  padding: 4px 6px 8px;
+}
+.bookmark-config label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.bookmark-config input {
+  width: 100%;
+  min-width: 0;
+  margin-top: 4px;
 }
 .bookmark-order {
   margin-right: 6px;

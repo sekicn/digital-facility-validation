@@ -62,7 +62,14 @@ export const binding = T.Object(
   exact,
 )
 const camera = T.Object({ eye: vec, target: vec }, exact)
-const cameraBookmark = T.Object({ id: uuid, name: text, eye: vec, target: vec }, exact)
+const cameraBookmark = T.Object({
+ id: uuid,
+ name: text,
+ eye: vec,
+ target: vec,
+ description: T.Optional(T.String({ maxLength: 240, pattern: '^[^<>\\x00-\\x1f]*$' })),
+ dwellSeconds: T.Optional(T.Integer({ minimum: 2, maximum: 60 })),
+}, exact)
 export const schema = T.Object(
   {
     schemaVersion: T.Literal(1),
