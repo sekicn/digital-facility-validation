@@ -250,13 +250,53 @@ test('AC-21 禁用 WebGL 的发布 Viewer 保留对象列表和真实 REST 映�
   await shot(viewer, 'render-no-webgl-viewer')
 })
 
-test('AC-21 运行中 WEBGL_lose_context 不中断 Viewer 列表、读数和 SSE', { timeout: 60000 }, async (t) => {
+test('PE20 WebGL 初始化异常保留数据并仅在手动操作后重试', { timeout: 60000 }, async (t) => {
+  const f = await fixture(t, { mapped: true })
+  const editor = await f.login()
+  const { link } = await createMappedRelease(editor, f.base, f.workspace)
+  await editor.close()
+  const viewer = await f.newPage()
+  viewer.setDefaultTimeout(12000)
+  let navigations = 0
+  viewer.on('request', request => { if (request.isNavigationRequest()) navigations++ })
+  await viewer.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+      if (['webgl', 'webgl2', 'experimental-webgl'].includes(type) && !sessionStorage.getItem('pe20-allow-webgl')) return null
+      return original.call(this, type, ...args)
+    }
+  })
+  await viewer.goto(link)
+  await viewer.locator('.quality[data-quality=live]').waitFor()
+  await viewer.locator('.problem').filter({ hasText: '三维初始化失败' }).waitFor()
+  assert.equal(await viewer.locator('.reading').innerText(), '24.1 °C')
+  assert.equal(await viewer.locator('.render canvas').count(), 0)
+  assert.equal(navigations, 1, '初始化失败不得自动重载')
+  await shot(viewer, 'pe20-webgl-init-fallback-1440')
+  await viewer.evaluate(() => sessionStorage.setItem('pe20-allow-webgl', '1'))
+  await button(viewer, '刷新并重试 3D').click()
+  await viewer.locator('footer[data-render-state=ready]').filter({ hasText: '已载入 1 / 1' }).waitFor()
+  assert.equal(await viewer.locator('.render canvas').count(), 1)
+  assert.equal(await viewer.locator('.reading').innerText(), '24.1 °C')
+  await delay(700)
+  assert.equal(navigations, 2, '只允许一次手动重载')
+  await viewer.close()
+})
+
+test('PE20 真实 WebGL 上下文丢失后手动恢复，保留数据、选中和 SSE', { timeout: 60000 }, async (t) => {
   const f = await fixture(t, { mapped: true })
   const editor = await f.login()
   const { link } = await createMappedRelease(editor, f.base, f.workspace)
   await editor.close()
   const viewer = await openViewer(f.newPage, link)
   assert.equal(f.streams.size, 1)
+  const writes = []
+  viewer.on('request', request => {
+    if (request.url().includes('/api/') && !['GET', 'HEAD'].includes(request.method())) writes.push(request.url())
+  })
+  await viewer.emulateMedia({ reducedMotion: 'no-preference' })
+  await button(viewer, '开始巡航').click()
+  await button(viewer, '暂停巡航').waitFor()
   const lost = await viewer.evaluate(() => {
     const canvas = document.querySelector('.render canvas')
     const gl = canvas.getContext('webgl2')
@@ -271,9 +311,39 @@ test('AC-21 运行中 WEBGL_lose_context 不中断 Viewer 列表、读数和 SSE
   assert.equal(await viewer.locator('.reading').innerText(), '24.1 °C')
   assert.equal(await viewer.locator('.quality').getAttribute('data-quality'), 'live')
   assert.equal(await viewer.locator('.tools').evaluate((element) => element.inert), true)
+  assert.equal(await viewer.locator('.render canvas').evaluate(element => getComputedStyle(element).visibility), 'hidden')
   assert.equal(failureCount(await viewer.locator('footer').innerText()), 0)
   assert.equal(f.streams.size, 1, '画布失效不得重建遥测连接')
-  await shot(viewer, 'render-context-lost-viewer')
+  assert.equal(await button(viewer, '开始巡航').getAttribute('aria-pressed'), 'false')
+  await shot(viewer, 'pe20-context-lost-1440')
+  const changed = await fetch(f.upstream.url + '/__test__/devices/A', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + f.testKey }, body: JSON.stringify({ temperature: 39.5 }),
+  })
+  assert.equal(changed.status, 200)
+  await viewer.locator('.reading').filter({ hasText: '39.5' }).waitFor()
+  await viewer.locator('.dcim-event-list button').filter({ hasText: '实时储罐' }).waitFor()
+  assert.equal(await viewer.locator('.quality').getAttribute('data-quality'), 'live')
+  const telemetryBeforeRestore = f.getTelemetryRequests()
+  await button(viewer, '恢复 3D 显示').click()
+  await viewer.locator('footer[data-render-state=ready]').filter({ hasText: '已载入 1 / 1' }).waitFor()
+  assert.equal(await viewer.locator('.problem').count(), 0)
+  assert.equal(await viewer.locator('.render canvas').count(), 1)
+  assert.equal(await viewer.locator('.render canvas').evaluate(element => getComputedStyle(element).visibility), 'visible')
+  assert.equal(await viewer.locator('.dcim-detail h2').innerText(), '实时储罐')
+  assert.equal(await viewer.locator('.reading').innerText(), '39.5 °C')
+  assert.equal(await viewer.locator('.tools').evaluate(element => element.inert), false)
+  assert.equal(await button(viewer, '开始巡航').getAttribute('aria-pressed'), 'false')
+  assert.equal(f.getTelemetryRequests(), telemetryBeforeRestore)
+  assert.equal(f.streams.size, 1)
+  assert.deepEqual(writes, [])
+  const restored = await fetch(f.upstream.url + '/__test__/devices/A', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + f.testKey }, body: JSON.stringify({ temperature: 24.1 }),
+  })
+  assert.equal(restored.status, 200)
+  await viewer.locator('.reading').filter({ hasText: '24.1' }).waitFor()
+  await viewer.setViewportSize({ width: 390, height: 844 })
+  assert.equal(await viewer.evaluate(() => document.body.scrollWidth), 390)
+  await shot(viewer, 'pe20-context-restored-390')
   await viewer.close()
   assert.equal(
     await eventually(
@@ -282,6 +352,35 @@ test('AC-21 运行中 WEBGL_lose_context 不中断 Viewer 列表、读数和 SSE
     ),
     0,
   )
+})
+
+test('PE20 编辑器上下文恢复不丢未保存草稿', { timeout: 60000 }, async (t) => {
+  const f = await fixture(t)
+  const page = await f.login()
+  await page.getByLabel('导入模型').setInputFiles('packages/test-fixtures/vessel.glb')
+  await page.getByTitle('加入场景 · vessel.glb').click()
+  await page.route('**/api/manage/draft', route => route.abort())
+  await page.getByLabel('场景名', { exact: true }).fill('PE20 未保存草稿')
+  await page.getByText('保存失败', { exact: true }).waitFor()
+  await settle(page)
+  const beforeRestore = await page.locator('.render canvas').screenshot()
+  const lost = await page.evaluate(() => {
+    const canvas = document.querySelector('.render canvas')
+    const extension = canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')
+    if (!extension) return false
+    extension.loseContext()
+    return true
+  })
+  assert.equal(lost, true)
+  await page.locator('.problem').filter({ hasText: '三维上下文中断' }).waitFor()
+  await button(page, '恢复 3D 显示').click()
+  await page.locator('footer[data-render-state=ready]').filter({ hasText: '已载入 1 / 1' }).waitFor()
+  assert.equal(await page.getByLabel('场景名', { exact: true }).inputValue(), 'PE20 未保存草稿')
+  assert.equal(await page.locator('.render canvas').count(), 1)
+  await settle(page)
+  assert.ok(beforeRestore.equals(await page.locator('.render canvas').screenshot()), '恢复必须保留相机、模型和选中状态')
+  await page.unroute('**/api/manage/draft')
+  await page.close()
 })
 
 test('AC-21 同一 assetVersionId 的多个失败实例只计一个失败资产', { timeout: 60000 }, async (t) => {

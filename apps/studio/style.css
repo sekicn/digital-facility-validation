@@ -901,6 +901,35 @@ output {
 .asset-status[data-state='partial'] {
   color: var(--warning);
 }
+.viewport[data-render-state='lost'] .render canvas {
+  visibility: hidden;
+}
+.render-problem {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: normal;
+}
+.render-problem > span:first-child {
+  flex: 1;
+}
+.render-recovery {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+@media (max-width: 600px) {
+  .render-problem {
+    top: auto;
+    bottom: 42px;
+    width: calc(100% - 24px);
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .render-recovery {
+    flex-direction: column;
+  }
+}
 .load-complete {
   color: var(--success);
   white-space: nowrap;

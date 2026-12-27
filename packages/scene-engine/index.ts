@@ -50,10 +50,12 @@ export function createEngine(
   options: {
     presentation?: boolean
     project?: (points: Map<string, [number, number]>) => void
+    context?: (state: 'lost' | 'restored') => void
   } = {},
 ) {
   const presentation=options.presentation??false
   const renderer = new T.WebGLRenderer({ antialias: true, powerPreference:presentation?'high-performance':'default' })
+  const contextControl=renderer.getContext().getExtension('WEBGL_lose_context')
   renderer.setPixelRatio(Math.min(2, devicePixelRatio))
   renderer.outputColorSpace=T.SRGBColorSpace
   if(presentation){
@@ -319,15 +321,24 @@ export function createEngine(
   renderer.domElement.addEventListener('dblclick', (e) => focus(hit(e)), listenerOptions)
   renderer.domElement.addEventListener(
     'webglcontextlost',
-    ()=>{
+    (event)=>{
+      event.preventDefault()
       lost=true
       cancelAnimationFrame(frame)
       frame=0
       controls.enabled=false
-      notify('三维上下文中断，请保存后刷新。仍可使用对象列表。')
+      options.context?.('lost')
+      notify('三维上下文中断，3D 显示已暂停；设备列表、实时读数和告警仍可使用。')
     },
     listenerOptions,
   )
+  renderer.domElement.addEventListener('webglcontextrestored',()=>{
+    lost=false
+    controls.enabled=true
+    metricSignature=''
+    options.context?.('restored')
+    draw()
+  },listenerOptions)
   document.addEventListener('visibilitychange', draw, listenerOptions)
   controls.addEventListener('change', draw)
   function select(ids: string | string[]) {
@@ -546,6 +557,12 @@ export function createEngine(
     frameProjection()
     draw()
   }
+  function restoreContext(){
+    if(disposed||!lost)return false
+    if(!contextControl)return false
+    contextControl.restoreContext()
+    return true
+  }
   function dispose() {
     disposed = true
     listeners.abort()
@@ -580,6 +597,7 @@ export function createEngine(
     density,
     configureView,
     retryAsset,
+    restoreContext,
     dispose,
   }
 }

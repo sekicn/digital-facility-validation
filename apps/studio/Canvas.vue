@@ -144,6 +144,7 @@ watch(() => props.selected, stopCruise)
 const host = ref<HTMLElement>()
 const toolbar = ref<HTMLElement>()
 const problem = ref('')
+const renderState=ref<'ready'|'lost'|'failed'>('ready')
 const count = ref(0)
 const layoutAxis = ref<0 | 1 | 2>(0)
 const axisNames = ['X', 'Y', 'Z'] as const
@@ -160,8 +161,20 @@ function recount(){
 function fail(msg:string,assetVersionId?:string){
  stopCruise()
  if(assetVersionId){failedAssets.set(assetVersionId,msg);recount()}
- else problem.value=msg
+ else{
+  if(renderState.value!=='lost')renderState.value='failed'
+  problem.value=msg
+ }
  emit('failure',msg)
+}
+function recoverDisplay(){
+ if(renderState.value!=='lost')return
+ if(engine?.restoreContext()){
+  problem.value='正在等待浏览器恢复 3D 显示…'
+ }else problem.value='当前浏览器不支持主动恢复，请使用“刷新并重试 3D”；设备数据仍可使用。'
+}
+function reloadDisplay(){
+ window.location.reload()
 }
 async function retryFailedAssets(){
  if(retrying.value||!engine||!failedAssets.size)return
@@ -216,6 +229,15 @@ onMounted(async () => {
       {
         presentation: props.presentation,
         project: props.presentation ? points => { pins.value = points } : undefined,
+        context: state => {
+          if(state==='lost'){
+            renderState.value='lost'
+            stopCruise()
+          }else{
+            renderState.value='ready'
+            problem.value=''
+          }
+        },
       },
     )
     if (props.presentation) configureView()
@@ -307,6 +329,7 @@ defineExpose({ focus, stopCruise, currentCamera, applyView: (state: Scene['defau
 <template>
   <section
     class="viewport"
+    :data-render-state="renderState"
     :style="{ backgroundColor: environment?.background || (presentation ? '#050e17' : '#e9edf3') }"
     @pointerdown.once="emit('interact')"
     @wheel.passive.once="emit('interact')"
@@ -375,13 +398,19 @@ defineExpose({ focus, stopCruise, currentCamera, applyView: (state: Scene['defau
       <b>在画布中放置第一个模型</b>
       <p>从左侧导入 GLB，再选择「加入场景」</p>
     </div>
-    <p v-if="problem" role="alert" class="problem">{{ problem }}</p>
+    <div v-if="problem" role="alert" class="problem render-problem">
+      <span>{{ problem }}</span>
+      <span class="render-recovery">
+        <button v-if="renderState==='lost'" type="button" @click="recoverDisplay">恢复 3D 显示</button>
+        <button type="button" @click="reloadDisplay">刷新并重试 3D</button>
+      </span>
+    </div>
     <div v-else-if="assetState!=='ready'" class="problem asset-status" :data-state="assetState" :role="failures?'alert':'status'">
       <span>{{assetStatus}}</span>
       <button v-if="failures" :disabled="retrying" @click="retryFailedAssets">{{retrying?'正在重试…':'重试失败模型'}}</button>
     </div>
     <p class="problem" v-if="placing">点击模型表面创建热点 · Esc 取消</p>
-    <footer :data-asset-state="assetState" :data-geometries="metrics.geometries" :data-textures="metrics.textures" :data-lod-meshes="metrics.lod" :data-visible-labels="metrics.labels" :data-attention-labels="metrics.attention" :data-selected-label="metrics.selected" :data-instanced="metrics.instanced">
+    <footer :data-render-state="renderState" :data-asset-state="assetState" :data-geometries="metrics.geometries" :data-textures="metrics.textures" :data-lod-meshes="metrics.lod" :data-visible-labels="metrics.labels" :data-attention-labels="metrics.attention" :data-selected-label="metrics.selected" :data-instanced="metrics.instanced">
       <span>已载入 {{ count }} / {{ nodes.length }}</span>
       <span v-if="assetState==='ready' && nodes.length" class="load-complete" role="status">模型加载完成</span>
       <button v-if="presentation" class="diagnostics-toggle" :aria-expanded="diagnostics" @click="diagnostics = !diagnostics">渲染诊断<span v-if="failures"> · 失败 {{ failures }}</span></button>
