@@ -582,9 +582,52 @@ export function openStore(dir, endpoint) {
     if (result.changes !== 1) fail(404, '作品发布不存在')
     return { ok: true }
   }
+  function previewWork(workId, owner, expected) {
+    if (!Number.isInteger(expected) || expected < 0) fail(400, '作品 revision 不匹配')
+    const current = readWork(workId, owner)
+    if (current.document.revision !== expected) fail(409, '作品版本已变化，请重新读取')
+    const document = validWorkDocument(current.document)
+    const sceneIds = new Set()
+    const deviceIds = new Set()
+    for (const widget of document.page.widgets) {
+      if (widget.sceneRef) sceneIds.add(widget.sceneRef)
+      if (widget.deviceRef) deviceIds.add(widget.deviceRef)
+    }
+    for (const rule of document.page.rules) for (const action of rule.do) if (action.deviceRef) deviceIds.add(action.deviceRef)
+    const access = {
+      scenes: Object.fromEntries([...sceneIds].sort().map((id, index) => [id, 'preview-scene-' + (index + 1)])),
+      devices: Object.fromEntries([...deviceIds].sort().map((id, index) => [id, 'preview-device-' + (index + 1)])),
+    }
+    return {
+      preview: true,
+      capabilities: { offline: false, telemetry: false, models: false },
+      document: compileProject(document, access),
+    }
+  }
+  function copyWork(workId, owner, expected) {
+    if (!Number.isInteger(expected) || expected < 0) fail(400, '作品 revision 不匹配')
+    const current = readWork(workId, owner)
+    if (current.document.revision !== expected) fail(409, '作品版本已变化，请重新读取')
+    const id = randomUUID()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const row = get('SELECT revision,document FROM works WHERE id=? AND owner=?', workId, owner)
+      if (!row) fail(404, '作品不存在')
+      if (row.revision !== expected) fail(409, '作品版本已变化，请重新读取')
+      const source = validWorkDocument(JSON.parse(row.document))
+      const document = JSON.parse(JSON.stringify(source))
+      document.revision = 0
+      run('INSERT INTO works(id,owner,revision,document,updated) VALUES (?,?,?,?,?)', id, owner, 0, JSON.stringify(document), Date.now())
+      db.exec('COMMIT')
+      return { id, document }
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
   return {
     check,source,publicCards,
-    createWork,readWork,saveWork,publishWork,workRelease,revokeWorkRelease,
+    createWork,readWork,saveWork,publishWork,workRelease,revokeWorkRelease,previewWork,copyWork,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,
     auditLogs(limit=200){

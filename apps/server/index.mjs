@@ -198,6 +198,8 @@ export async function createApp(env = process.env) {
       api.post('/works',async req=>store.createWork(req.body?.document,req.session.subject))
       api.get('/works/:id',async req=>store.readWork(req.params.id,req.session.subject))
       api.put('/works/:id',async req=>store.saveWork(req.params.id,req.body?.revision,req.body?.document,req.session.subject))
+      api.post('/works/:id/previews',async req=>store.previewWork(req.params.id,req.session.subject,req.body?.revision))
+      api.post('/works/:id/copies',async req=>store.copyWork(req.params.id,req.session.subject,req.body?.revision))
       api.post('/works/:id/releases',restricted,async req=>{
        authorize(req,'owner')
        const days=req.body?.days??1
