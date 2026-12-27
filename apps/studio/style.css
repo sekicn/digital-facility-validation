@@ -1212,6 +1212,66 @@ dialog form {
 .binding-reuse-dialog input[type='text'] {
   min-height: 48px;
 }
+.reuse-import {
+  margin-top: 14px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.reuse-import summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.reuse-import p {
+  line-height: 1.6;
+}
+.reuse-import pre {
+  overflow: auto;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--tint);
+  font-size: 12px;
+  tab-size: 4;
+}
+.reuse-import textarea {
+  width: 100%;
+  min-height: 96px;
+  font: inherit;
+  font-size: max(1rem, 1em);
+  resize: vertical;
+}
+.reuse-import > button {
+  margin-top: 8px;
+}
+.reuse-import-preview ul {
+  max-height: 180px;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.reuse-import-preview li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.reuse-import-preview li > span:nth-child(2) {
+  overflow-wrap: anywhere;
+}
+.reuse-import-preview li strong {
+  color: var(--warning);
+}
+.reuse-import-preview li[data-status='matched'] strong {
+  color: var(--success);
+}
+.reuse-import-preview li small {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  line-height: 1.5;
+}
 .project-dialog {
   width: min(560px, calc(100vw - 32px));
 }

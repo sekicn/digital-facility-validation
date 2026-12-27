@@ -42,7 +42,7 @@ import type { Scene, Model, Asset, Binding } from '../../packages/scene-contract
 import { labels, matchedComparison, type Reading, type DeviceInstance } from '../../packages/data-contract'
 import type { Mode } from './gizmo'
 import { api } from './api'
-import { bindingReuseIssue, canReuseOn, reuseBindingBatch } from './binding-reuse'
+import { bindingReuseIssue, canReuseOn, parseBindingReuseImport, reuseBindingBatch, reuseTargetPath } from './binding-reuse'
 import { createReleaseClock, getReleaseState } from './release-status'
 
 interface Workspace {
@@ -177,6 +177,9 @@ const reuseDialog = ref<HTMLDialogElement>()
 const reuseTargetIds = ref<string[]>([])
 const reuseIdentities = ref<Record<string, string>>({})
 const reuseError = ref('')
+const reuseClipboard = ref('')
+const reuseImportPreview = ref<ReturnType<typeof parseBindingReuseImport>>()
+const reuseImportStatusLabels = { matched: '可填入', unmatched: '未匹配', ambiguous: '有歧义', protected: '受保护', duplicate: '重复', invalid: '非法' } as const
 let reuseSourceSignature = ''
 let reuseSceneId = ''
 const reuseTargets = computed(() => {
@@ -189,6 +192,17 @@ const reuseSourceLabel = computed(() => sources.value.find(source => source.id =
 function resetReuseBinding() {
  reuseTargetIds.value = []
  reuseIdentities.value = {}
+ reuseError.value = ''
+ reuseClipboard.value = ''
+ reuseImportPreview.value = undefined
+}
+function previewBindingReuseImport() {
+ if (!doc.value || !binding.value) return
+ const result = parseBindingReuseImport(reuseClipboard.value, doc.value, binding.value)
+ reuseImportPreview.value = result
+ if (!result.valid) return
+ reuseTargetIds.value = result.entries.map(entry => entry.targetId)
+ reuseIdentities.value = Object.fromEntries(result.entries.map(entry => [entry.targetId, entry.identity]))
  reuseError.value = ''
 }
 function openReuseBinding() {
@@ -1035,7 +1049,7 @@ onBeforeUnmount(() => {
     <PromptDialog ref="promptDialog" />
     <dialog ref="reuseDialog" class="app-dialog binding-reuse-dialog" aria-labelledby="binding-reuse-title" @close="resetReuseBinding">
       <h2 id="binding-reuse-title">批量复用数据绑定配置</h2>
-      <form v-if="binding" aria-labelledby="binding-reuse-title" @submit.prevent="applyBindingReuse" @input="reuseError = ''">
+      <form v-if="binding" aria-labelledby="binding-reuse-title" @submit.prevent="applyBindingReuse" @input="reuseError = ''; reuseImportPreview = undefined">
         <dl class="publish-check">
           <dt>数据源</dt><dd>{{ reuseSourceLabel }}</dd>
           <dt>主指标</dt><dd>{{ binding.label }} {{ binding.unit }} · {{ binding.fieldPath }}</dd>
@@ -1046,6 +1060,28 @@ onBeforeUnmount(() => {
           <dt v-if="binding.deviceIdPath">设备 ID 路径</dt><dd v-if="binding.deviceIdPath">{{ binding.deviceIdPath }}</dd>
           <dt v-if="binding.sourceTimestampPath">时间路径</dt><dd v-if="binding.sourceTimestampPath">{{ binding.sourceTimestampPath }}</dd>
         </dl>
+        <details class="reuse-import">
+          <summary>从表格快捷填充（可选）</summary>
+          <p>从 Excel 或 WPS 复制制表符分隔的两列：目标对象全路径或唯一名称、外部设备 ID。允许标题行和空行；同名对象必须填写完整路径，不会自动猜测或覆盖。</p>
+          <pre>目标对象	外部设备ID
+北排 / 机柜 A01	A01</pre>
+          <label for="binding-reuse-clipboard">粘贴两列数据</label>
+          <textarea id="binding-reuse-clipboard" name="bindingReuseClipboard" v-model="reuseClipboard" rows="4" autocomplete="off" spellcheck="false" placeholder="目标对象全路径或唯一名称⇥外部设备ID"></textarea>
+          <button type="button" class="outline" @click="previewBindingReuseImport">校验并填入表单</button>
+          <div v-if="reuseImportPreview" class="reuse-import-preview">
+            <p v-if="reuseImportPreview.valid" role="status">校验通过，已填入 {{ reuseImportPreview.entries.length }} 个目标。请核对下方表单后再应用。</p>
+            <template v-else>
+              <p role="alert">{{ reuseImportPreview.rows.length ? `有 ${reuseImportPreview.rows.filter(row => row.status !== 'matched').length} 行未通过，未修改原表单。` : '未能读取表格数据。' }}</p>
+              <p v-if="reuseImportPreview.error" role="alert">{{ reuseImportPreview.error }}</p>
+            </template>
+            <ul v-if="reuseImportPreview.rows.length">
+              <li v-for="row in reuseImportPreview.rows" :key="row.line" :data-status="row.status">
+                <span>第 {{ row.line }} 行</span><span>{{ row.target }}</span><code>{{ row.identity }}</code>
+                <strong>{{ reuseImportStatusLabels[row.status] }}</strong><small>{{ row.message }}</small>
+              </li>
+            </ul>
+          </div>
+        </details>
         <div class="reuse-selection-tools">
           <button type="button" @click="reuseTargetIds = reuseTargets.map(node => node.id)">全选可编辑对象</button>
           <button type="button" @click="reuseTargetIds = []">清空选择</button>
@@ -1056,7 +1092,7 @@ onBeforeUnmount(() => {
           <div v-for="node in reuseTargets" :key="node.id" class="reuse-target-row">
             <div class="reuse-target-choice">
               <input type="checkbox" :id="'reuse-target-' + node.id" name="targets" :value="node.id" v-model="reuseTargetIds" />
-              <label :for="'reuse-target-' + node.id">{{ [...parents(node).reverse(), node].map(item => item.name).join(' / ') }}</label>
+              <label :for="'reuse-target-' + node.id">{{ reuseTargetPath(node, doc!.nodes) }}</label>
             </div>
             <template v-if="reuseTargetIds.includes(node.id)">
               <label :for="'reuse-identity-' + node.id">外部设备 ID（必填）</label>
