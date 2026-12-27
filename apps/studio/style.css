@@ -1162,6 +1162,56 @@ dialog form {
 .dialog-actions button {
   min-width: 72px;
 }
+.binding-reuse-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+.reuse-selection-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+.reuse-selection-tools span {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+.reuse-target-list {
+  max-height: 280px;
+  margin: 12px 0;
+  padding: 0;
+  border: 0;
+  overflow: auto;
+}
+.reuse-target-list legend {
+  padding: 0;
+  font-weight: 600;
+}
+.reuse-target-row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.reuse-target-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.binding-reuse-dialog .reuse-target-choice label {
+  display: block;
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.reuse-target-choice input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+}
+.binding-reuse-dialog input[type='text'] {
+  min-height: 48px;
+}
 .project-dialog {
   width: min(560px, calc(100vw - 32px));
 }
