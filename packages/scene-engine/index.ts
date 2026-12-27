@@ -162,8 +162,7 @@ export function createEngine(
       h = host.clientHeight
     if (!w || !h) return
     camera.aspect = w / h
-    camera.zoom = Math.min(1, camera.aspect / (8 / 5))
-    camera.updateProjectionMatrix()
+    frameProjection()
     renderer.setSize(w, h, false)
     draw()
   }
@@ -184,6 +183,25 @@ export function createEngine(
     const box=new T.Box3()
     for(const root of roots.values())if(root.parent===scene&&root.visible)box.expandByObject(root)
     return box
+  }
+  function frameProjection(){
+    const base=Math.min(1,camera.aspect/(8/5))
+    camera.zoom=base
+    camera.updateProjectionMatrix()
+    const box=sceneBounds()
+    if(!presentation||box.isEmpty())return
+    camera.updateMatrixWorld()
+    let extentX=0,extentY=0
+    for(const x of [box.min.x,box.max.x])for(const y of [box.min.y,box.max.y])for(const z of [box.min.z,box.max.z]){
+      const point=new T.Vector3(x,y,z).project(camera)
+      extentX=Math.max(extentX,Math.abs(point.x))
+      extentY=Math.max(extentY,Math.abs(point.y))
+    }
+    const fit=Math.min(base*.92/extentX,base*.96/extentY)
+    if(Number.isFinite(fit)&&fit>0){
+      camera.zoom=Math.max(base,Math.min(1.18,fit))
+      camera.updateProjectionMatrix()
+    }
   }
   function updateStage(){
     if(!presentation)return
@@ -220,6 +238,7 @@ export function createEngine(
     controls.target.fromArray(cameraState.target)
     camera.position.fromArray(cameraState.eye)
     controls.update()
+    frameProjection()
     draw()
   }
   function applyCamera(state: Scene['defaultCamera']) {
@@ -228,6 +247,7 @@ export function createEngine(
     controls.target.fromArray(state.target)
     camera.position.fromArray(state.eye)
     controls.update()
+    frameProjection()
     draw()
   }
   function focus(id: string) {
@@ -243,6 +263,7 @@ export function createEngine(
       .copy(sphere.center)
       .addScaledVector(new T.Vector3(1, 0.7, 1.6).normalize(), sphere.radius * 3.4)
     controls.update()
+    frameProjection()
     draw()
   }
   const ray = new T.Raycaster()
@@ -404,6 +425,7 @@ export function createEngine(
             group.userData.loaded=true
             scene.updateMatrixWorld(true)
             updateStage()
+            frameProjection()
             loaded(++count)
             select(current)
           })
@@ -506,6 +528,7 @@ export function createEngine(
     controls.maxDistance=Math.max(30,sphere.radius*14)
     camera.position.copy(sphere.center).addScaledVector(new T.Vector3(1,.8,1.4).normalize(),sphere.radius*3.3/Math.min(1,camera.aspect))
     controls.update()
+    frameProjection()
     draw()
   }
   function dispose() {

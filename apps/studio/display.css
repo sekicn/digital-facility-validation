@@ -1,8 +1,8 @@
 .dcim-shell {
   --dcim-panel: rgb(7 23 35 / 0.94);
-  --dcim-line: #254453;
-  --display-text: clamp(14px, 0.88vw, 26px);
-  --display-caption: clamp(12px, 0.75vw, 22px);
+  --dcim-line: #315363;
+  --display-text: clamp(15px, 1vw, 30px);
+  --display-caption: clamp(13px, 0.82vw, 25px);
   font-variant-numeric: tabular-nums;
 }
 .dcim-title strong {
@@ -154,7 +154,7 @@
 }
 .dcim-detail .reading {
   font:
-    600 clamp(44px, 3.4vw, 124px) / 1.2 Arial,
+    600 clamp(48px, 3.8vw, 140px) / 1.2 Arial,
     sans-serif;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
