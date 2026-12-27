@@ -58,7 +58,7 @@ export function createEngine(
   renderer.outputColorSpace=T.SRGBColorSpace
   if(presentation){
     renderer.toneMapping=T.ACESFilmicToneMapping
-    renderer.toneMappingExposure=1.12
+    renderer.toneMappingExposure=1.08
     renderer.shadowMap.enabled=true
     renderer.shadowMap.type=T.PCFShadowMap
   }
@@ -74,7 +74,7 @@ export function createEngine(
   controls.enableDamping=presentation
   controls.dampingFactor=.08
   controls.maxPolarAngle=Math.PI/2.03
-  const light = new T.DirectionalLight(presentation?0xd9f5ff:0xfff7ef, presentation?3.3:2.1)
+  const light = new T.DirectionalLight(presentation?0xf4f6f8:0xfff7ef, presentation?2.8:2.1)
   light.position.set(4, 8, 5)
   if(presentation){
     light.castShadow=true
@@ -85,11 +85,11 @@ export function createEngine(
   }
   const grid = new T.GridHelper(80, 80, presentation?0x1c6973:0xa4afc1, presentation?0x123440:0xd3dae4)
   if(presentation)for(const material of [grid.material].flat()){material.transparent=true;material.opacity=.5}
-  const ambient=new T.HemisphereLight(presentation?0x8bd9e8:0xf3faff,presentation?0x07111e:0x9aaacb,presentation?1.8:2)
-  const fill=new T.DirectionalLight(0x32b7ca,1.4)
+  const ambient=new T.HemisphereLight(presentation?0xe8edf2:0xf3faff,presentation?0x27303a:0x9aaacb,presentation?1.25:2)
+  const fill=new T.DirectionalLight(0xafc0ce,.65)
   fill.position.set(-6,4,-5)
   fill.visible=presentation
-  const rim=new T.PointLight(0x35e2c1,22,30,2)
+  const rim=new T.PointLight(0x62b8c4,12,30,2)
   rim.position.set(0,4,-3)
   rim.visible=presentation
   const floor=new T.Mesh(new T.PlaneGeometry(1,1),new T.MeshStandardMaterial({color:0x091923,roughness:.76,metalness:.28}))
@@ -162,7 +162,7 @@ export function createEngine(
       h = host.clientHeight
     if (!w || !h) return
     camera.aspect = w / h
-    camera.zoom = Math.min(1, camera.aspect / (3 / 2))
+    camera.zoom = Math.min(1, camera.aspect / (8 / 5))
     camera.updateProjectionMatrix()
     renderer.setSize(w, h, false)
     draw()
@@ -493,7 +493,7 @@ export function createEngine(
     const color=new T.Color(env?.background??(presentation?0x050e17:0xe9edf3))
     scene.background=color
     scene.fog!.color.copy(color)
-    light.intensity=env?.light??(presentation?3.3:2.1)
+    light.intensity=env?.light??(presentation?2.8:2.1)
     draw()
   }
   function fit(){

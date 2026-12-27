@@ -13,7 +13,7 @@ function machineRoom() {
   }
   return {
     name: '数据机房 · 双排机列',
-    camera: { eye: [7.2, 11.3, 19.4], target: [0, 0.36, -0.06] },
+    camera: { eye: [6.84, 10.75, 18.43], target: [0, 0.36, -0.06] },
     bookmarks: [
       ['机列与主走道', { eye: [3.8, 8.5, 17.7], target: [0, 1.25, -0.7] }],
       ['分区俯视', { eye: [0.2, 22.4, 5.2], target: [0, 0.7, -0.18] }],
@@ -34,7 +34,7 @@ export const spaces = {
   'room-space': machineRoom(),
   'pump-space': {
     name: '循环水泵站 · 四泵双路',
-    camera: { eye: [9.2, 13.65, 18.3], target: [0.1, 0.28, -0.08] },
+    camera: { eye: [8.75, 12.98, 17.38], target: [0.1, 0.28, -0.08] },
     bookmarks: [
       ['泵组与双路管汇', { eye: [9.6, 9.6, 16.8], target: [0.65, 1.15, -0.22] }],
       ['检修路线俯视', { eye: [0.2, 23.1, 6.1], target: [0, 0.9, -0.3] }],

@@ -14,7 +14,7 @@ export async function createTemplate(key,store){
  const doc=initialScene()
  if(camera){
   doc.defaultCamera=camera
-  doc.environment={grid:false,background:'#0c1625',light:3.2}
+  doc.environment={grid:false,background:'#0c1625',light:2.8}
   doc.cameraBookmarks=bookmarks.map(([name,view])=>({id:randomUUID(),name,...view}))
  }
  const assets=new Map()
