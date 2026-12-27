@@ -195,6 +195,9 @@ export async function createApp(env = process.env) {
       api.get('/audit-logs',async req=>{authorize(req,'owner');return store.auditLogs(Number(req.query.limit))})
       api.get('/release-access/:id',async req=>{authorize(req,'owner');return store.releaseAccess(req.params.id,Number(req.query.limit))})
       api.get('/scenes',async()=>store.scenes())
+      api.post('/works',async req=>store.createWork(req.body?.document,req.session.subject))
+      api.get('/works/:id',async req=>store.readWork(req.params.id,req.session.subject))
+      api.put('/works/:id',async req=>store.saveWork(req.params.id,req.body?.revision,req.body?.document,req.session.subject))
       api.post('/templates/:key',restricted,async req=>{
        const doc=await createTemplate(req.params.key,store)
        if(!doc)fail(400,'场景模板不存在')

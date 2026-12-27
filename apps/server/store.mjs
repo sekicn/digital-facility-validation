@@ -8,6 +8,7 @@ import {archive} from './archives.mjs'
 import {ancestors} from '../../packages/scene-engine/tree.ts'
 import Ajv from 'ajv'
 import { schema, initialScene, migrateScene } from '../../packages/scene-contract/index.ts'
+import { compileProject, parseProjectDocument } from '../../packages/project-contract/index.ts'
 
 export const hash = (data) => createHash('sha256').update(data).digest('hex')
 export function fail(code, message) {
@@ -47,8 +48,8 @@ export function openStore(dir, endpoint) {
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000')
   const version = db.prepare('PRAGMA user_version').get().user_version
-  if(version>8)throw Error('数据库版本不兼容，请升级平台')
-  for(let i=version+1;i<=8;i++){
+  if(version>9)throw Error('数据库版本不兼容，请升级平台')
+  for(let i=version+1;i<=9;i++){
    db.exec(readFileSync(new URL('./migrations/00'+i+'.sql',import.meta.url),'utf8'))
   }
   const get = (sql, ...params) => db.prepare(sql).get(...params)
@@ -476,8 +477,53 @@ export function openStore(dir, endpoint) {
   function audit(event,result,target,actor='owner',ip=''){
    run('INSERT INTO audit_logs(event,result,target_digest,created_at,actor,ip_digest) VALUES(?,?,?,?,?,?)',event,result,hash(String(target)),Date.now(),actor,ip?hash(ip):'')
   }
+  function validWorkDocument(input) {
+    try {
+      const document = parseProjectDocument(input)
+      compileProject(document, {
+        scenes: Object.fromEntries(scenes().filter(scene => !scene.archived && !scene.deleted).map(scene => [scene.id, scene.id])),
+        devices: Object.fromEntries(devices().map(device => [device.id, device.id])),
+      })
+      return document
+    } catch (error) {
+      if (error.publicCode) throw error
+      fail(400, '作品文档或资源引用无效：' + error.message)
+    }
+  }
+  function createWork(input, owner) {
+    const document = validWorkDocument(input)
+    if (document.revision !== undefined && document.revision !== 0) fail(400, '新作品 revision 必须为 0')
+    const id = randomUUID()
+    const stored = { ...document, revision: 0 }
+    run('INSERT INTO works(id,owner,revision,document,updated) VALUES (?,?,?,?,?)', id, owner, 0, JSON.stringify(stored), Date.now())
+    return { id, document: stored }
+  }
+  function readWork(id, owner) {
+    const row = get('SELECT id,document FROM works WHERE id=? AND owner=?', id, owner)
+    if (!row) fail(404, '作品不存在')
+    return { id: row.id, document: JSON.parse(row.document) }
+  }
+  function saveWork(id, expected, input, owner) {
+    if (!Number.isInteger(expected) || expected < 0 || input?.revision !== expected) fail(400, '作品 revision 不匹配')
+    const document = validWorkDocument(input)
+    const next = { ...document, revision: expected + 1 }
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = get('SELECT revision FROM works WHERE id=? AND owner=?', id, owner)
+      if (!current) fail(404, '作品不存在')
+      if (current.revision !== expected) fail(409, '作品版本已变化，请重新读取')
+      const result = run('UPDATE works SET revision=?,document=?,updated=? WHERE id=? AND owner=? AND revision=?', expected + 1, JSON.stringify(next), Date.now(), id, owner, expected)
+      if (result.changes !== 1) fail(409, '作品版本已变化，请重新读取')
+      db.exec('COMMIT')
+      return { id, document: next }
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
   return {
     check,source,publicCards,
+    createWork,readWork,saveWork,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,
     auditLogs(limit=200){
