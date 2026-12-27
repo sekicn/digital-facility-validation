@@ -42,6 +42,7 @@ import type { Scene, Model, Asset, Binding } from '../../packages/scene-contract
 import { labels, matchedComparison, type Reading, type DeviceInstance } from '../../packages/data-contract'
 import type { Mode } from './gizmo'
 import { api } from './api'
+import { createReleaseClock, getReleaseState } from './release-status'
 
 interface Workspace {
   scenes:{id:string,name:string,archived:boolean,deleted:boolean}[]
@@ -63,6 +64,13 @@ const visibleAssets = computed(() => assets.value.filter(asset =>
   (asset.name + ' ' + (asset.tags ?? '')).toLowerCase().includes(assetQuery.value.trim().toLowerCase())))
 const inspector = ref<HTMLElement>()
 const releases = ref<Workspace['releases']>([])
+const releaseNow = ref(Date.now())
+const releaseClock = createReleaseClock({
+ now: () => Date.now(),
+ setTimeout: (callback, delay) => window.setTimeout(callback, delay),
+ clearTimeout: handle => window.clearTimeout(handle as number),
+}, now => { releaseNow.value = now })
+watch(releases, value => releaseClock.update(value), { immediate: true })
 const source=ref('')
 const sources=ref<Workspace['sources']>([]),presets=ref<Workspace['presets']>([])
 const devices=ref<DeviceInstance[]>([])
@@ -781,9 +789,14 @@ function formatExpiry(expires:number){
  return new Date(expires).toLocaleString('zh-CN',{hour12:false})
 }
 function releaseState(release:Workspace['releases'][number]){
- if(release.revoked)return {key:'revoked',label:'已撤销',hint:'链接已失效，历史版本仍保留。'}
- if(release.expires<=Date.now())return {key:'expired',label:'已过期',hint:'已于 '+formatExpiry(release.expires)+' 失效，需要重新发布。'}
- return {key:'valid',label:'有效',hint:'有效期至 '+formatExpiry(release.expires)+'。获得链接的人可以查看此只读版本。'}
+ const state=getReleaseState(release,releaseNow.value)
+ if(state==='revoked')return {key:state,label:'已撤销',hint:'链接已失效，历史版本仍保留。'}
+ if(state==='expired')return {key:state,label:'已过期',hint:'已于 '+formatExpiry(release.expires)+' 失效，需要重新发布。'}
+ if(state==='unknown')return {key:state,label:'状态未知',hint:'有效期数据缺失或无效，请刷新后重试。'}
+ return {key:state,label:'有效',hint:'有效期至 '+formatExpiry(release.expires)+'。获得链接的人可以查看此只读版本。'}
+}
+function releaseVisibility(){
+ if(!document.hidden)releaseClock.refresh()
 }
 async function revoke(id: string) {
   if (!await askConfirm('撤销此发布？','确认撤销',true,'已打开的连接也会断开。')) return
@@ -894,8 +907,10 @@ function leave(e: BeforeUnloadEvent) {
 window.addEventListener('keydown', keys)
 window.addEventListener('beforeunload', leave)
 window.addEventListener('online', online)
+document.addEventListener('visibilitychange', releaseVisibility)
 onBeforeUnmount(() => {
  disposed=true
+ releaseClock.dispose()
  clearInterval(checkTimer)
  sceneGeneration++
  clearTimeout(autosave)
@@ -903,6 +918,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', keys)
   window.removeEventListener('beforeunload', leave)
   window.removeEventListener('online', online)
+  document.removeEventListener('visibilitychange', releaseVisibility)
 })
 </script>
 <template>
