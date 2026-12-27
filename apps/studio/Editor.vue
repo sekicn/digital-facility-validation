@@ -316,6 +316,13 @@ const paths = {
   sourceTimestampPath: '时间路径（可空）',
   fieldPath: '读数字段路径',
 }
+const pathExamples = {
+  itemsPath: '/items',
+  deviceIdPath: '/id',
+  sourceTimestampPath: '/time',
+  fieldPath: '/metrics/temperature',
+}
+const retestNeeded = ref(false)
 const uid = () => crypto.randomUUID()
 watch(selected, (value) => {
   if(!selection.value.includes(value))selection.value=value?[value]:[]
@@ -326,7 +333,8 @@ watch(selected, (value) => {
 })
 watch(
   binding,
-  () => {
+  (value, previous) => {
+    retestNeeded.value = value === previous && (!!result.value || retestNeeded.value)
     result.value = undefined
   },
   { deep: true },
@@ -664,6 +672,7 @@ async function revoke(id: string) {
 }
 async function testBinding() {
   result.value = undefined
+  retestNeeded.value = false
   const before = JSON.stringify(binding.value)
   const reading = await api<Reading>('manage/test', 'POST', binding.value)
   if (JSON.stringify(binding.value) !== before) return
@@ -1110,8 +1119,20 @@ onBeforeUnmount(() => {
               <p v-if="binding.sourceVersion===defaultSource" class="mapping-hint">本机测试来源 · 泵 A/B、缓冲罐 C。默认温度字段为 /metrics/temperature，可改配压力、流量或液位。</p>
               <h3 class="section">字段映射</h3>
               <p class="mapping-hint"><template v-if="bindingMode!=='device'">返回根数组时，集合路径留空。</template>设备和读数路径从单条记录开始，用 / 分隔层级。</p>
+              <details class="mapping-example">
+                <summary>JSON 路径示例</summary>
+                <pre>{
+  "items": [{
+    "id": "A",
+    "time": "2026-01-01T00:00:00Z",
+    "metrics": { "temperature": 24.1 }
+  }]
+}</pre>
+                <p>集合 /items · 设备 /id · 读数 /metrics/temperature</p>
+                <small>仅说明结构，不是实时数据；实际可用字段以接口响应为准。</small>
+              </details>
                 <label v-for="(label, k) of paths" :key="k" v-show="k!=='itemsPath'||bindingMode!=='device'"
-                  >{{ label }}<input v-model.trim="binding[k]" placeholder="/…"
+                  >{{ label }}<input v-model.trim="binding[k]" :placeholder="pathExamples[k]"
                 /></label>
               </template>
               <h3 class="section" v-if="tab === '数据绑定'">只读详情</h3>
@@ -1164,7 +1185,8 @@ onBeforeUnmount(() => {
                 >有效期（秒）<input type="number" min="2" max="86400" v-model.number="binding.maxAgeSeconds"
               /></label>
               <p v-if="mappingIssue" id="mapping-issue" class="mapping-issue" role="status">{{ mappingIssue }}</p>
-              <button class="primary mapping-test" :disabled="busy || !!mappingIssue" :aria-describedby="mappingIssue ? 'mapping-issue' : undefined" @click="action(testBinding)">测试映射</button>
+              <p v-if="retestNeeded" id="mapping-retest" class="mapping-issue" role="status">配置已修改，请重新测试。</p>
+              <button class="primary mapping-test" :disabled="busy || !!mappingIssue" :aria-describedby="mappingIssue ? 'mapping-issue' : retestNeeded ? 'mapping-retest' : undefined" @click="action(testBinding)">测试映射</button>
               <output v-if="result" class="mapping-result" :data-quality="result.quality" :data-status="result.status">
                 <small>单次测试 · {{ result.receivedAt ? new Date(result.receivedAt).toLocaleTimeString('zh-CN',{hour12:false}) : '—' }}</small>
                 <span class="mapping-measurement">
@@ -1174,13 +1196,26 @@ onBeforeUnmount(() => {
                 <span v-if="result.comparison">{{ matchedComparison(result, binding.unit, binding.precision) }}</span>
                 <span v-else-if="binding.valueType === 'number' && !binding.rules?.length && Number.isFinite(binding.threshold)">越限阈值 ≥ {{ binding.threshold }} {{ binding.unit }}</span>
                 <small>{{ result.quality==='live' ? '测试时为实时数据' : result.reason }}</small>
+                <small v-if="result.quality==='no_data' && result.reason==='缺少字段'">未找到读数 {{ binding.fieldPath }}，请核对路径与真实 JSON 层级。</small>
+                <div v-if="result.fields?.length" class="mapping-fields">
+                  <div v-for="(field, index) in result.fields" :key="index" class="mapping-field" :data-quality="field.quality">
+                    <span>{{ binding.fields?.[index]?.label || '补充字段' }}</span>
+                    <strong>{{ field.value ?? '—' }} <small v-if="field.value != null">{{ binding.fields?.[index]?.unit }}</small></strong>
+                    <small>{{ labels[field.quality] }}<template v-if="field.reason"> · {{ field.reason }}</template></small>
+                    <small v-if="field.quality==='no_data'">检查路径 {{ binding.fields?.[index]?.fieldPath }}</small>
+                  </div>
+                </div>
                 <small v-if="result.diagnostics?.httpStatus">HTTP {{result.diagnostics.httpStatus}} · {{result.diagnostics.durationMs}} ms</small>
               </output>
               <div class="row mapping-actions">
                 <button @click="action(presetSave)">保存为档案</button>
                 <button class="outline" @click="unbind">解除绑定</button>
               </div>
-              <pre v-if="result?.diagnostics?.sample">{{result.diagnostics.sample}}</pre>
+              <section v-if="result?.diagnostics?.sample" class="mapping-sample" aria-label="真实诊断样本">
+                <div><strong>真实响应样本</strong><small>仅含已映射路径 · 已脱敏</small></div>
+                <pre>{{result.diagnostics.sample}}</pre>
+                <small v-if="result.diagnostics.truncated">样本已达 4 KiB，仅显示截断内容。</small>
+              </section>
             </template>
           </template>
         </template>

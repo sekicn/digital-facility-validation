@@ -289,6 +289,50 @@
 .mapping-result[data-status='warning'] .mapping-measurement b {
   color: var(--warning);
 }
+.mapping-fields {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  border-top: 1px solid var(--line);
+}
+.mapping-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  padding-top: var(--space-2);
+}
+.mapping-field > strong {
+  font-size: 14px;
+}
+.mapping-field > small {
+  grid-column: 1 / -1;
+  color: var(--muted);
+}
+.mapping-field[data-quality='no_data'] > small {
+  color: var(--warning);
+}
+.mapping-sample {
+  margin-top: var(--space-3);
+}
+.mapping-sample > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+.mapping-sample strong {
+  white-space: normal;
+}
+.mapping-sample small,
+.mapping-example small {
+  color: var(--muted);
+  line-height: 1.5;
+}
+.mapping-sample pre {
+  max-height: 180px;
+  margin: 6px 0;
+}
 .right details[open] {
   padding: 10px;
   background: var(--panel-raised);
