@@ -536,7 +536,7 @@
 @media (max-width: 600px) {
   .dcim-header {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
     gap: 8px 10px;
     padding: 10px 12px;
   }
@@ -561,8 +561,13 @@
     grid-row: 1;
     font-size: 11px;
   }
-  .dcim-fullscreen {
+  .dcim-ledger-open {
     grid-column: 3;
+    grid-row: 1;
+    font-size: 11px;
+  }
+  .dcim-fullscreen {
+    grid-column: 4;
     grid-row: 1;
   }
   .dcim-summary {
@@ -942,4 +947,173 @@
   .layer-bar button { order: 0; min-height: 42px; padding-inline: 7px; }
   .layer-legend { width: 100%; gap: 5px 8px; }
   .layer-bins b { min-width: 1.65em; }
+}
+.dcim-ledger-open {
+  white-space: nowrap;
+}
+.device-ledger-dialog {
+  width: min(1180px, calc(100vw - 32px));
+  max-height: 85dvh;
+  padding: 20px;
+  border: 1px solid var(--dcim-line);
+  border-radius: 12px;
+  overflow: auto;
+  color: var(--ink);
+  background: #0b1722;
+  box-shadow: 0 24px 80px #0008;
+}
+.device-ledger-dialog:modal {
+  overscroll-behavior: contain;
+}
+.device-ledger-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(2 7 12 / 0.75);
+}
+.ledger-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ledger-header h1 {
+  margin: 0;
+  font-size: 20px;
+}
+.ledger-scope {
+  color: var(--muted);
+}
+.ledger-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block: 16px 12px;
+}
+.ledger-filters label {
+  color: var(--muted);
+  font-size: var(--display-caption);
+}
+.ledger-filters input,
+.ledger-filters select {
+  min-height: 40px;
+  padding: 6px 8px;
+  border: 1px solid var(--dcim-line);
+  border-radius: 5px;
+  color: var(--ink);
+  background: #102433;
+  font: inherit;
+}
+.ledger-filters input {
+  flex: 1;
+  min-width: 200px;
+}
+.ledger-summary {
+  margin-bottom: 10px;
+  color: var(--dcim-cyan);
+  font-size: var(--display-caption);
+  line-height: 1.6;
+}
+.ledger-table-wrapper {
+  max-inline-size: 100%;
+  max-block-size: 55dvh;
+  border: 1px solid var(--dcim-line);
+  overflow: auto;
+  container-type: inline-size;
+}
+.ledger-table-wrapper table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--display-caption);
+}
+.ledger-table-wrapper caption {
+  padding: 8px;
+  color: var(--muted);
+  text-align: left;
+}
+.ledger-table-wrapper th,
+.ledger-table-wrapper td {
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--dcim-line);
+  text-align: left;
+  vertical-align: top;
+  line-height: 1.5;
+}
+.ledger-table-wrapper thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: #102433;
+}
+.ledger-table-wrapper tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  min-width: 140px;
+  background: #0e1e2b;
+}
+.ledger-table-wrapper tbody th strong,
+.ledger-table-wrapper tbody th small,
+.ledger-table-wrapper td small {
+  display: block;
+}
+.ledger-table-wrapper tbody th small,
+.ledger-table-wrapper td small {
+  color: var(--muted);
+}
+.ledger-table-wrapper td[data-label='最后接收'] {
+  white-space: nowrap;
+}
+.ledger-table-wrapper td button {
+  min-height: 36px;
+  color: var(--dcim-cyan);
+}
+.ledger-empty {
+  padding: 24px 8px;
+  color: var(--muted);
+  text-align: center;
+}
+@container (width < 700px) {
+  .ledger-table-wrapper table,
+  .ledger-table-wrapper tbody,
+  .ledger-table-wrapper tr,
+  .ledger-table-wrapper th,
+  .ledger-table-wrapper td {
+    display: block;
+  }
+  .ledger-table-wrapper thead {
+    display: none;
+  }
+  .ledger-table-wrapper tr {
+    margin: 10px;
+    border: 1px solid var(--dcim-line);
+  }
+  .ledger-table-wrapper tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+  }
+  .ledger-table-wrapper td {
+    display: grid;
+    grid-template-columns: minmax(76px, auto) minmax(0, 1fr);
+    gap: 8px;
+    border-bottom: 0;
+    white-space: normal;
+  }
+  .ledger-table-wrapper td::before {
+    content: attr(data-label) '：';
+    color: var(--muted);
+  }
+  .ledger-table-wrapper td button {
+    width: 100%;
+    min-height: 48px;
+  }
+}
+@media (pointer: coarse) {
+  .ledger-header button,
+  .ledger-filters button,
+  .ledger-filters input,
+  .ledger-filters select {
+    min-height: 48px;
+  }
 }

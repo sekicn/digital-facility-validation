@@ -13,10 +13,12 @@ import { buildSpaces } from './spaces'
 import { createStoryPlayback, storyDwellSeconds, type StoryPlaybackState } from './story-playback'
 import { buildInspectionQueue, inspectionIndex } from './inspection'
 import { createInspectionCsv, inspectionCsvFilename, scopeInspectionEvents } from './inspection-export'
+import { filterDeviceLedger, formatLedgerTime, ledgerReadingValue, summarizeDeviceLedger, type DeviceLedgerFilters, type DeviceLedgerRow } from './device-ledger'
 import {
   Activity, Layers,
   CircleCheck, Unplug,
   AlertTriangle,
+  ClipboardList,
   Box,
   Boxes,
   Clock3,
@@ -50,6 +52,10 @@ const displayMode = ref<'native' | 'immersive' | ''>('')
 const displayMessage = ref('')
 const inspectionExportMessage = ref('')
 const listOpen = ref(true)
+const ledgerDialog = ref<HTMLDialogElement>()
+const ledgerQuery = ref('')
+const ledgerBinding = ref<DeviceLedgerFilters['binding']>('all')
+const ledgerQuality = ref<DeviceLedgerFilters['quality']>('all')
 const showAllObjects = ref(false)
 const objectQuery = ref('')
 const objectFilter = ref<'bound' | 'attention' | 'all'>('bound')
@@ -170,6 +176,43 @@ const attention = computed(() => {
   return events.sort((a, b) => issuePriority(b.issues[0]) - issuePriority(a.issues[0]))
 })
 const alertsByNode = computed(() => new Map(attention.value.map(event => [event.node.id, event.issues[0]])))
+const ledgerScopeRows = computed<DeviceLedgerRow[]>(() => sceneObjects.value.filter(node => inGroup(node, groupFilter.value)).map(node => {
+  const linked = !!bindingId(node)
+  const card = cardFor(node)
+  const reading = readingFor(node)
+  return {
+    id: node.id,
+    name: node.name,
+    path: groupPath(node) || '未分组',
+    alias: card?.displayAlias ?? '',
+    bound: linked,
+    label: card?.label ?? '未配置',
+    value: card ? ledgerReadingValue(reading, card.unit, card.precision) : '—',
+    quality: reading.quality,
+    status: reading.status,
+    receivedAt: reading.receivedAt,
+    attention: alertsByNode.value.has(node.id),
+  }
+}))
+const filteredLedger = computed(() => filterDeviceLedger(ledgerScopeRows.value, {
+  query: ledgerQuery.value,
+  binding: ledgerBinding.value,
+  quality: ledgerQuality.value,
+}))
+const ledgerSummary = computed(() => summarizeDeviceLedger(ledgerScopeRows.value, filteredLedger.value))
+const ledgerScope = computed(() => {
+  const group = groupFilter.value ? nodeLookup.value.get(groupFilter.value) : undefined
+  return group ? groupPath(group) : '全部空间'
+})
+function resetLedgerFilters() {
+  ledgerQuery.value = ''
+  ledgerBinding.value = 'all'
+  ledgerQuality.value = 'all'
+}
+async function locateLedger(id: string) {
+  ledgerDialog.value?.close()
+  await reveal(id, true)
+}
 const inspectionActive = ref(false)
 const inspectionCurrentId = ref('')
 const inspectionPosition = ref(0)
@@ -537,6 +580,7 @@ function endStory() {
   storyOrigin.value = undefined
 }
 function viewerKeys(event: KeyboardEvent) {
+  if (ledgerDialog.value?.open) return
   const target = event.target
   if (
     target instanceof HTMLInputElement ||
@@ -692,6 +736,7 @@ onBeforeUnmount(() => {
       <span class="dcim-clock" title="最后成功接收"><Clock3 />接收 {{ lastReceived ? new Date(lastReceived).toLocaleTimeString('zh-CN', { hour12: false }) : '—' }}</span>
       <span v-if="displayMessage" class="dcim-display-note" role="status">{{ displayMessage }}</span>
       <span class="connection dcim-connection" :class="{interrupted:message.includes('中断')}" role="status"><Activity />{{ message }}</span>
+      <button class="dcim-ledger-open" @click="ledgerDialog?.showModal()"><ClipboardList />设备台账</button>
       <button class="dcim-fullscreen" :aria-label="fullscreen ? '退出全屏' : '进入全屏'" :title="fullscreen ? '退出全屏 · Esc' : '进入全屏 · F'" @click="toggleFullscreen">
         <Minimize2 v-if="fullscreen" /><Maximize2 v-else />{{ fullscreen ? '退出全屏' : '全屏' }}
       </button>
@@ -922,5 +967,50 @@ onBeforeUnmount(() => {
       </section>
       <div class="dcim-release-meta">发布版本 {{ doc.sceneVersionId?.slice(0,8) || '预览草稿' }}<span>最后接收 {{ lastReceived ? new Date(lastReceived).toLocaleTimeString('zh-CN', { hour12: false }) : '—' }}</span></div>
     </main>
+    <dialog ref="ledgerDialog" class="device-ledger-dialog" aria-labelledby="device-ledger-title">
+      <div class="ledger-header">
+        <h1 id="device-ledger-title">设备台账</h1>
+        <button type="button" @click="ledgerDialog?.close()">关闭</button>
+      </div>
+      <p class="ledger-scope">当前授权范围：{{ ledgerScope }} · 只读当前截面</p>
+      <search class="ledger-filters" aria-label="台账筛选">
+        <label for="ledger-search">搜索对象、路径、别名或指标</label>
+        <input id="ledger-search" name="query" type="search" v-model="ledgerQuery" autocomplete="off" autofocus />
+        <label for="ledger-binding">绑定状态</label>
+        <select id="ledger-binding" name="binding" v-model="ledgerBinding">
+          <option value="all">全部绑定状态</option><option value="bound">已绑定</option><option value="unbound">未绑定</option>
+        </select>
+        <label for="ledger-quality">数据质量</label>
+        <select id="ledger-quality" name="quality" v-model="ledgerQuality">
+          <option value="all">全部质量</option><option value="attention">仅异常（含质量异常）</option>
+          <option value="live">实时</option><option value="stale">过期</option><option value="offline">离线</option>
+          <option value="no_data">无数据</option><option value="error">数据错误</option><option value="unauthorized">未授权</option>
+        </select>
+        <button type="button" @click="resetLedgerFilters">清除筛选</button>
+      </search>
+      <div class="ledger-summary">当前空间 {{ ledgerSummary.scopeTotal }} 台 · 筛选 {{ ledgerSummary.shown }} 台 · 已绑定 {{ ledgerSummary.bound }} · 未绑定 {{ ledgerSummary.unbound }} · 异常 {{ ledgerSummary.attention }}</div>
+      <div v-if="filteredLedger.length" class="ledger-table-wrapper" tabindex="0" role="region" aria-labelledby="ledger-table-caption">
+        <table>
+          <caption id="ledger-table-caption">当前空间设备与实例清单</caption>
+          <thead><tr><th scope="col">设备 / 对象</th><th scope="col">全路径</th><th scope="col">绑定状态</th><th scope="col">主指标</th><th scope="col">当前读数</th><th scope="col">数据质量</th><th scope="col">最后接收</th><th scope="col">操作</th></tr></thead>
+          <tbody>
+            <tr v-for="row in filteredLedger" :key="row.id">
+              <th scope="row"><strong>{{ row.name }}</strong><small>别名：{{ row.alias || '—' }}</small></th>
+              <td data-label="全路径">{{ row.path }}</td>
+              <td data-label="绑定状态">{{ row.bound ? '已绑定' : '未绑定' }}</td>
+              <td data-label="主指标">{{ row.label }}</td>
+              <td data-label="当前读数">{{ row.value }}</td>
+              <td data-label="数据质量"><span :data-quality="row.quality">{{ labels[row.quality] }}</span><small v-if="['critical', 'warning'].includes(row.status)">{{ row.status === 'critical' ? '严重' : '告警' }}</small></td>
+              <td data-label="最后接收">{{ formatLedgerTime(row.receivedAt) }}</td>
+              <td data-label="操作"><button type="button" @click="locateLedger(row.id)">定位</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else class="ledger-empty">
+        <p>{{ ledgerSummary.scopeTotal ? '没有符合筛选条件的设备。' : '当前空间没有设备或对象。' }}</p>
+        <button v-if="ledgerSummary.scopeTotal" type="button" @click="resetLedgerFilters">清除筛选</button>
+      </div>
+    </dialog>
   </div>
 </template>
