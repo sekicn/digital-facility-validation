@@ -15,6 +15,7 @@ import {
   Box,
   Plus,
   Layers,
+  LayoutGrid,
   Trash2,
   Upload,
   Play,
@@ -44,6 +45,7 @@ import type { Mode } from './gizmo'
 import { api } from './api'
 import { bindingReuseIssue, canReuseOn, parseBindingReuseImport, reuseBindingBatch, reuseTargetPath } from './binding-reuse'
 import { createReleaseClock, getReleaseState } from './release-status'
+import { canArrayOn, planArrayPlacement } from './array-placement'
 
 interface Workspace {
   scenes:{id:string,name:string,archived:boolean,deleted:boolean}[]
@@ -930,6 +932,64 @@ function undo(redo = false) {
   if (!current.value) selected.value = doc.value!.nodes[0]?.id ?? ''
   feedback(redo ? '已重做' : '已撤销')
 }
+const arrayDialog = ref<HTMLDialogElement>()
+const arrayRows = ref(2), arrayColumns = ref(3), arraySpacingX = ref(2), arraySpacingZ = ref(2)
+const arrayError = ref(''), arraySourceName = ref('')
+let arraySceneId = '', arraySourceId = '', arraySourceSignature = ''
+const arrayEligible = computed(() => !!current.value && canArrayOn(current.value, doc.value?.nodes ?? []))
+const arrayTotal = computed(() => Number.isInteger(arrayRows.value) && Number.isInteger(arrayColumns.value) && arrayRows.value > 0 && arrayColumns.value > 0
+  ? arrayRows.value * arrayColumns.value : 0)
+const arrayAdded = computed(() => Math.max(0, arrayTotal.value - 1))
+const arrayPreview = computed(() => {
+  const columns = Number.isInteger(arrayColumns.value) && arrayColumns.value > 0 ? arrayColumns.value : 1
+  return Array.from({ length: Math.min(arrayTotal.value, 100) }, (_, index) => ({
+    row: Math.floor(index / columns) + 1,
+    column: index % columns + 1,
+    original: index === 0,
+  }))
+})
+function openArrayPlacement() {
+  const source = current.value
+  if (!doc.value || preview.value || !source || !canArrayOn(source, doc.value.nodes)) return
+  arraySceneId = doc.value.sceneId
+  arraySourceId = source.id
+  arraySourceSignature = JSON.stringify(source)
+  arraySourceName.value = source.name
+  arrayRows.value = 2
+  arrayColumns.value = 3
+  arraySpacingX.value = 2
+  arraySpacingZ.value = 2
+  arrayError.value = ''
+  arrayDialog.value?.showModal()
+}
+async function applyArrayPlacement() {
+  const scene = doc.value
+  const source = scene?.nodes.find(node => node.id === arraySourceId)
+  if (!scene || preview.value || !source || scene.sceneId !== arraySceneId || JSON.stringify(source) !== arraySourceSignature) {
+    arrayDialog.value?.close()
+    feedback('源对象或场景已变化，请重新选择')
+    return
+  }
+  try {
+    const currentTriangles = scene.nodes.reduce((total, node) => total + (assets.value.find(asset => asset.id === node.assetVersionId)?.triangles ?? 0), 0)
+    const sourceTriangles = assets.value.find(asset => asset.id === source.assetVersionId)?.triangles
+    const next = planArrayPlacement(scene, source.id, {
+      rows: arrayRows.value, columns: arrayColumns.value,
+      spacingX: arraySpacingX.value, spacingZ: arraySpacingZ.value,
+      currentTriangles, sourceTriangles,
+    }, uid)
+    const firstNewId = next.nodes[scene.nodes.length]?.id
+    const added = next.nodes.length - scene.nodes.length
+    doc.value = next
+    arrayDialog.value?.close()
+    if (firstNewId) pickNode(firstNewId)
+    await nextTick()
+    tab.value = '属性'
+    feedback(`已生成 ${added} 个独立对象 · 可一次撤销`)
+  } catch (error) {
+    arrayError.value = (error as Error).message
+  }
+}
 function duplicate() {
   if (!current.value || locked.value) return
   const n=current.value
@@ -1105,6 +1165,36 @@ onBeforeUnmount(() => {
         <div class="dialog-actions">
           <button type="button" @click="reuseDialog?.close()">取消</button>
           <button type="submit" class="primary">应用 {{ reuseTargetIds.length }} 个绑定到草稿</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog ref="arrayDialog" class="app-dialog array-placement-dialog" aria-labelledby="array-placement-title" @close="arrayError = ''">
+      <h2 id="array-placement-title">机柜 / 设备阵列摆放</h2>
+      <form aria-labelledby="array-placement-title" @submit.prevent="applyArrayPlacement" @input="arrayError = ''">
+        <p>源对象：<strong>{{ arraySourceName }}</strong>，保留为 R01C01。新对象与源对象处于同一父空间。</p>
+        <fieldset class="array-settings">
+          <legend>行列与间距</legend>
+          <div class="array-form-grid">
+            <label for="array-rows">总行数（含原对象）</label>
+            <input id="array-rows" name="rows" type="number" v-model.number="arrayRows" min="1" max="100" step="1" required />
+            <label for="array-columns">总列数（含原对象）</label>
+            <input id="array-columns" name="columns" type="number" v-model.number="arrayColumns" min="1" max="100" step="1" required />
+            <label for="array-spacing-x">X 间距（米）</label>
+            <input id="array-spacing-x" name="spacingX" type="number" v-model.number="arraySpacingX" min="0.1" max="1000" step="0.1" required />
+            <label for="array-spacing-z">Z 间距（米）</label>
+            <input id="array-spacing-z" name="spacingZ" type="number" v-model.number="arraySpacingZ" min="0.1" max="1000" step="0.1" required />
+          </div>
+        </fieldset>
+        <p class="mapping-hint">列沿 +X、行沿 +Z。间距按同一父空间内的对象锚点距离计算，不是模型边缘净间隙。</p>
+        <p class="array-summary">共 {{ arrayTotal }} 个位置，保留原对象并新增 {{ arrayAdded }} 个独立对象。</p>
+        <ol class="array-preview" aria-label="阵列位置预览" :style="{ gridTemplateColumns: `repeat(${Math.max(1, arrayColumns || 1)}, minmax(28px, 1fr))` }">
+          <li v-for="cell in arrayPreview" :key="cell.row + '-' + cell.column" :class="{ 'is-original': cell.original }">R{{ cell.row }}C{{ cell.column }}<small>{{ cell.original ? '原对象' : '新对象' }}</small></li>
+        </ol>
+        <p v-if="arrayError" class="mapping-hint" role="alert">{{ arrayError }}</p>
+        <p class="mapping-hint">保留原模型资产、材质、旋转、缩放和父级；新对象全部未绑定，不复制设备身份或测试结果。生成后可使用“批量复用数据绑定”，整次阵列可一次撤销。</p>
+        <div class="dialog-actions">
+          <button type="button" @click="arrayDialog?.close()">取消</button>
+          <button type="submit" class="primary">生成阵列（新增 {{ arrayAdded }} 个）</button>
         </div>
       </form>
     </dialog>
@@ -1351,7 +1441,7 @@ onBeforeUnmount(() => {
 </template><button v-else @click="doc.environment={grid:true,background:'#e9edf3',light:2.1}">编辑环境</button></template>
         <template v-else-if="current">
           <h2>
-            <Box />{{ current.name }}<span class="grow" /><button aria-label="复制" :title="locked ? '对象已锁定，请先解锁' : '复制 · Ctrl / ⌘ + D'" :disabled="locked" @click="duplicate">
+            <Box />{{ current.name }}<span class="grow" /><button v-if="current.kind !== 'group' && current.kind !== 'hotspot'" aria-label="阵列摆放" title="按行列批量摆放独立对象" :disabled="!arrayEligible" @click="openArrayPlacement"><LayoutGrid /></button><button aria-label="复制" :title="locked ? '对象已锁定，请先解锁' : '复制 · Ctrl / ⌘ + D'" :disabled="locked" @click="duplicate">
               <Copy /></button
             ><button aria-label="移除实例" :title="locked ? '对象已锁定，请先解锁' : '移除实例 · Delete'" :disabled="locked" @click="remove"><Trash2 /></button>
           </h2>

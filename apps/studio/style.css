@@ -1272,6 +1272,65 @@ dialog form {
   color: var(--muted);
   line-height: 1.5;
 }
+.array-placement-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+.array-settings {
+  margin: 12px 0;
+  padding: 0;
+  border: 0;
+}
+.array-settings legend {
+  padding: 0;
+  font-weight: 600;
+}
+.array-form-grid {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(120px, 1fr);
+  align-items: center;
+  gap: 8px 16px;
+}
+.array-form-grid label {
+  margin-bottom: 0;
+}
+.array-summary {
+  color: var(--accent);
+  font-weight: 600;
+}
+.array-preview {
+  display: grid;
+  gap: 4px;
+  max-height: 180px;
+  margin: 12px 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.array-preview li {
+  min-width: 0;
+  padding: 5px 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+.array-preview li small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.array-preview .is-original {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+@media (max-width: 520px) {
+  .array-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .array-form-grid label {
+    margin-bottom: -4px;
+  }
+}
 .project-dialog {
   width: min(560px, calc(100vw - 32px));
 }
