@@ -48,9 +48,9 @@ export function openStore(dir, endpoint) {
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000')
   const version = db.prepare('PRAGMA user_version').get().user_version
-  if(version>9)throw Error('数据库版本不兼容，请升级平台')
-  for(let i=version+1;i<=9;i++){
-   db.exec(readFileSync(new URL('./migrations/00'+i+'.sql',import.meta.url),'utf8'))
+  if(version>10)throw Error('数据库版本不兼容，请升级平台')
+  for(let i=version+1;i<=10;i++){
+   db.exec(readFileSync(new URL('./migrations/'+String(i).padStart(3,'0')+'.sql',import.meta.url),'utf8'))
   }
   const get = (sql, ...params) => db.prepare(sql).get(...params)
   const all = (sql, ...params) => db.prepare(sql).all(...params)
@@ -477,13 +477,16 @@ export function openStore(dir, endpoint) {
   function audit(event,result,target,actor='owner',ip=''){
    run('INSERT INTO audit_logs(event,result,target_digest,created_at,actor,ip_digest) VALUES(?,?,?,?,?,?)',event,result,hash(String(target)),Date.now(),actor,ip?hash(ip):'')
   }
+  function workResources() {
+    return {
+      scenes: Object.fromEntries(scenes().filter(scene => !scene.archived && !scene.deleted).map(scene => [scene.id, scene.id])),
+      devices: Object.fromEntries(devices().map(device => [device.id, device.id])),
+    }
+  }
   function validWorkDocument(input) {
     try {
       const document = parseProjectDocument(input)
-      compileProject(document, {
-        scenes: Object.fromEntries(scenes().filter(scene => !scene.archived && !scene.deleted).map(scene => [scene.id, scene.id])),
-        devices: Object.fromEntries(devices().map(device => [device.id, device.id])),
-      })
+      compileProject(document, workResources())
       return document
     } catch (error) {
       if (error.publicCode) throw error
@@ -521,9 +524,67 @@ export function openStore(dir, endpoint) {
       throw error
     }
   }
+  function validWorkAudience(audience) {
+    if (!audience || typeof audience !== 'object' || Array.isArray(audience) || Object.keys(audience).some(key => !['scenes', 'devices'].includes(key)))
+      fail(400, '受众映射无效')
+    const resources = workResources()
+    const publicIds = new Set()
+    const result = {}
+    for (const kind of ['scenes', 'devices']) {
+      const input = audience[kind]
+      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length > 64) fail(400, '受众映射无效')
+      result[kind] = {}
+      for (const [internal, publicId] of Object.entries(input)) {
+        if (!Object.hasOwn(resources[kind], internal)) fail(400, '受众包含未批准资源')
+        if (typeof publicId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_:-]{0,79}$/.test(publicId) || publicId === internal)
+          fail(400, '公开引用必须为不同稳定 ID')
+        if (publicIds.has(publicId)) fail(400, '公开引用不得重复')
+        publicIds.add(publicId)
+        result[kind][internal] = publicId
+      }
+    }
+    return result
+  }
+  function publishWork(workId, owner, expected, digest, expires, audience) {
+    if (!Number.isInteger(expected) || expected < 0) fail(400, '作品 revision 不匹配')
+    const current = readWork(workId, owner)
+    if (current.document.revision !== expected) fail(409, '作品版本已变化，请重新读取')
+    const access = validWorkAudience(audience)
+    const id = randomUUID()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const row = get('SELECT revision,document FROM works WHERE id=? AND owner=?', workId, owner)
+      if (!row) fail(404, '作品不存在')
+      if (row.revision !== expected) fail(409, '作品版本已变化，请重新读取')
+      const document = validWorkDocument(JSON.parse(row.document))
+      let publicDocument
+      try {
+        publicDocument = compileProject(document, access)
+      } catch (error) {
+        fail(400, '受众清单无效：' + error.message)
+      }
+      run('INSERT INTO work_releases(id,work,owner,revision,document,digest,expires,revoked,created) VALUES (?,?,?,?,?,?,?,0,?)',
+        id, workId, owner, expected, JSON.stringify(publicDocument), digest, expires, Date.now())
+      db.exec('COMMIT')
+      return { id, revision: expected, document: publicDocument }
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
+  function workRelease(id) {
+    const row = get('SELECT document,digest FROM work_releases WHERE id=? AND revoked=0 AND expires>?', id, Date.now())
+    if (!row) fail(403, '作品发布不存在、已过期或已撤销')
+    return { digest: row.digest, document: JSON.parse(row.document) }
+  }
+  function revokeWorkRelease(id, owner) {
+    const result = run('UPDATE work_releases SET revoked=1 WHERE id=? AND owner=?', id, owner)
+    if (result.changes !== 1) fail(404, '作品发布不存在')
+    return { ok: true }
+  }
   return {
     check,source,publicCards,
-    createWork,readWork,saveWork,
+    createWork,readWork,saveWork,publishWork,workRelease,revokeWorkRelease,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,
     auditLogs(limit=200){

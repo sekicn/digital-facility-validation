@@ -118,11 +118,11 @@ export async function createApp(env = process.env) {
   }, 60000)
   cleanup.unref()
   app.addHook('onClose', async () => clearInterval(cleanup))
-  function issue(res, scope, subject=scope) {
+  function issue(res, scope, subject=scope, area='releases') {
     const session = random()
     const role=scope==='owner'?'owner':scope==='editor'?'editor':'viewer'
     sessions.set(hash(session), { scope, role, subject, until: Date.now() + 1800000 })
-    const path = ['owner','editor'].includes(scope) ? '/api/manage' : '/api/releases/' + scope
+    const path = ['owner','editor'].includes(scope) ? '/api/manage' : '/api/' + area + '/' + scope
     res.setCookie('studio', session, {
       httpOnly: true,
       secure: env.PUBLIC_ORIGIN?.startsWith('https:') ?? false,
@@ -198,6 +198,18 @@ export async function createApp(env = process.env) {
       api.post('/works',async req=>store.createWork(req.body?.document,req.session.subject))
       api.get('/works/:id',async req=>store.readWork(req.params.id,req.session.subject))
       api.put('/works/:id',async req=>store.saveWork(req.params.id,req.body?.revision,req.body?.document,req.session.subject))
+      api.post('/works/:id/releases',restricted,async req=>{
+       authorize(req,'owner')
+       const days=req.body?.days??1
+       if(!Number.isInteger(days)||days<1||days>30)fail(400,'有效期为 1–30 天')
+       const token=random()
+       const published=store.publishWork(req.params.id,req.session.subject,req.body?.revision,hash(token),Date.now()+days*86400000,req.body?.audience)
+       return {...published,token}
+      })
+      api.delete('/work-releases/:id',async req=>{
+       authorize(req,'owner')
+       return store.revokeWorkRelease(req.params.id,req.session.subject)
+      })
       api.post('/templates/:key',restricted,async req=>{
        const doc=await createTemplate(req.params.key,store)
        if(!doc)fail(400,'场景模板不存在')
@@ -462,6 +474,24 @@ export async function createApp(env = process.env) {
       })
     },
     { prefix: '/api/releases/:id' },
+  )
+  app.post('/api/work-releases/:id/session', restricted, async (req, res) => {
+    const { id } = req.params
+    const token = req.body?.token
+    const release = store.workRelease(id)
+    if (typeof token !== 'string' || !timingSafeEqual(Buffer.from(hash(token)), Buffer.from(release.digest)))
+      fail(403, '分享凭据无效')
+    return issue(res, id, id, 'work-releases')
+  })
+  await app.register(
+    async (api) => {
+      api.addHook('onRequest', async (req) => {
+        authorize(req, req.params.id)
+        store.workRelease(req.params.id)
+      })
+      api.get('/manifest', async req => store.workRelease(req.params.id).document)
+    },
+    { prefix: '/api/work-releases/:id' },
   )
   for (const [folder, prefix] of [
     ['studio', ''],
