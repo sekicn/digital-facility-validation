@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import Choice from './Choice.vue'
-import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { createEngine, type Engine } from '../../packages/scene-engine'
 import { layoutSelection, type LayoutOperation } from '../../packages/scene-engine/layout'
 import type { Model, Scene } from '../../packages/scene-contract'
@@ -14,6 +14,8 @@ import {
   PanelTop,
   Magnet,
   BookmarkPlus,
+  ArrowUp,
+  ArrowDown,
   X,
 } from 'lucide-vue-next'
 import { Box3, Vector3 } from 'three'
@@ -35,6 +37,7 @@ const props = defineProps<{
   readings?: Readings
   presentation?:boolean
   captions?: Record<string, string>
+  storyActive?:boolean
 }>()
 const emit = defineEmits<{
   pick: [id: string, additive?: boolean]
@@ -45,6 +48,7 @@ const emit = defineEmits<{
   camera: [value: Scene['defaultCamera']]
   bookmarkSave: [value: Scene['defaultCamera']]
   bookmarkDelete: [id: string]
+  bookmarkMove: [id: string, offset: -1 | 1]
   notice: [message: string]
   interact: []
 }>()
@@ -71,7 +75,8 @@ const callouts = computed(() => {
   const width = host.value?.clientWidth ?? 0
   const gap = Math.min(230, Math.max(112, width * .075))
   const hostBox = host.value?.getBoundingClientRect()
-  const toolbarBox = toolbar.value?.getBoundingClientRect()
+  const storyBox = props.storyActive ? host.value?.closest('.dcim-main')?.querySelector('.dcim-story-controls')?.getBoundingClientRect() : undefined
+  const toolbarBox = storyBox?.height ? storyBox : toolbar.value?.getBoundingClientRect()
   const topGuard = (hostBox && toolbarBox && toolbarBox.top >= hostBox.top
     ? toolbarBox.bottom - hostBox.top + 26
     : 24) + gap * .48
@@ -221,6 +226,13 @@ function leaveBookmarks(event: FocusEvent) {
   const menu = event.currentTarget as HTMLDetailsElement
   if (!menu.contains(event.relatedTarget as Node | null)) menu.open = false
 }
+async function reorderBookmark(bookmark: NonNullable<Scene['cameraBookmarks']>[number], offset: -1 | 1, event: MouseEvent) {
+  const menu = (event.currentTarget as HTMLElement).closest('details') as HTMLDetailsElement
+  emit('bookmarkMove', bookmark.id, offset)
+  await nextTick()
+  menu.open = true
+  menu.querySelector<HTMLButtonElement>(`[data-bookmark-move="${bookmark.id}:${offset}"]`)?.focus()
+}
 function applyBookmark(bookmark: NonNullable<Scene['cameraBookmarks']>[number]) {
   engine?.applyCamera(bookmark)
   emit('notice', '已应用相机书签：' + bookmark.name)
@@ -259,7 +271,7 @@ function top() {
   camera.position.copy(controls.target).add(new Vector3(0, 12, 0.001))
   controls.update()
 }
-defineExpose({ focus, stopCruise })
+defineExpose({ focus, stopCruise, currentCamera, applyView: (state: Scene['defaultCamera']) => engine?.applyCamera(state) })
 </script>
 <template>
   <section
@@ -281,7 +293,7 @@ defineExpose({ focus, stopCruise })
         <small v-else>{{labels[readings?.[node.id]?.quality ?? 'loading']}} · —</small>
       </button>
     </template>
-    <div class="tools" ref="toolbar" @click.capture="($event.target as HTMLElement).closest('[data-cruise]') || stopCruise()" role="toolbar" aria-label="场景画布工具" focusgroup="toolbar wrap" :inert="!!problem">
+    <div v-show="!storyActive" class="tools" ref="toolbar" @click.capture="($event.target as HTMLElement).closest('[data-cruise]') || stopCruise()" role="toolbar" aria-label="场景画布工具" focusgroup="toolbar wrap" :inert="!!problem">
       <slot />
       <template v-if="mode"
         ><i /><button title="吸附 · 0.1 米 / 15° / 0.1" :aria-pressed="snap" @click="snap = !snap">
@@ -310,8 +322,10 @@ defineExpose({ focus, stopCruise })
         <summary title="相机书签">相机书签</summary>
         <div class="bookmark-list">
           <p v-if="!bookmarks?.length">尚未保存书签</p>
-          <div v-for="bookmark in bookmarks" :key="bookmark.id" class="bookmark-row">
-            <button @click="applyBookmark(bookmark)">{{ bookmark.name }}</button>
+          <div v-for="(bookmark, index) in bookmarks" :key="bookmark.id" class="bookmark-row">
+            <button :aria-label="bookmark.name" @click="applyBookmark(bookmark)"><span class="bookmark-order" aria-hidden="true">{{ index + 1 }}</span>{{ bookmark.name }}</button>
+            <button v-if="mode" :data-bookmark-move="bookmark.id + ':-1'" :aria-label="'上移相机书签 ' + bookmark.name" :title="index===0?'已是第一站':'上移相机书签 ' + bookmark.name" :disabled="index===0" @click="reorderBookmark(bookmark, -1, $event)"><ArrowUp /></button>
+            <button v-if="mode" :data-bookmark-move="bookmark.id + ':1'" :aria-label="'下移相机书签 ' + bookmark.name" :title="index===(bookmarks?.length??0)-1?'已是最后一站':'下移相机书签 ' + bookmark.name" :disabled="index===(bookmarks?.length??0)-1" @click="reorderBookmark(bookmark, 1, $event)"><ArrowDown /></button>
             <button v-if="mode" :aria-label="'删除相机书签 ' + bookmark.name" :title="'删除相机书签 ' + bookmark.name" @click="emit('bookmarkDelete', bookmark.id)"><X /></button>
           </div>
         </div>

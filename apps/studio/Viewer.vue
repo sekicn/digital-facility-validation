@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { labels, matchedComparison, unavailable, type Readings, type Reading } from '../../packages/data-contract'
-import type { Manifest, Model } from '../../packages/scene-contract'
+import type { Manifest, Model, Scene } from '../../packages/scene-contract'
 import { api } from './api'
 import './display.css'
 import { disconnectReadings, refreshReadings } from './readings'
@@ -19,6 +19,9 @@ import {
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
+  Presentation,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-vue-next'
 
 const props = defineProps<{ id: string; preview?: boolean; offline?: boolean }>()
@@ -35,6 +38,10 @@ const displayMessage = ref('')
 const listOpen = ref(true)
 const showAllObjects = ref(false)
 const showHint = ref(true)
+const storyActive = ref(false)
+const storyIndex = ref(0)
+const storyOrigin = ref<Scene['defaultCamera']>()
+const storyBookmarks = computed(() => doc.value?.cameraBookmarks ?? [])
 const now = ref(new Date())
 let stream: EventSource | undefined
 let disposed = false
@@ -192,6 +199,26 @@ function fullscreenChanged() {
     fullscreen.value = false
   }
 }
+function goStory(index: number) {
+  const bookmark = storyBookmarks.value[index]
+  if (!storyActive.value || !bookmark) return
+  canvas.value?.stopCruise()
+  storyIndex.value = index
+  canvas.value?.applyView(bookmark)
+}
+function startStory() {
+  const origin = canvas.value?.currentCamera()
+  if (!origin || storyBookmarks.value.length < 2) return
+  storyOrigin.value = origin
+  storyActive.value = true
+  goStory(0)
+}
+function endStory() {
+  storyActive.value = false
+  if (storyOrigin.value) canvas.value?.applyView(storyOrigin.value)
+  storyOrigin.value = undefined
+  storyIndex.value = 0
+}
 function viewerKeys(event: KeyboardEvent) {
   const target = event.target
   if (
@@ -201,6 +228,13 @@ function viewerKeys(event: KeyboardEvent) {
     (target instanceof HTMLElement && target.isContentEditable)
   )
     return
+  if (storyActive.value && ['Escape', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    if (event.key === 'Escape') endStory()
+    else goStory(storyIndex.value + (event.key === 'ArrowRight' ? 1 : -1))
+    return
+  }
   if (event.key === 'Escape') {
     const stopped = canvas.value?.stopCruise() ?? false
     if (fullscreen.value) {
@@ -355,10 +389,20 @@ onBeforeUnmount(() => {
         :asset-suffix="offline ? '.glb' : ''"
         :readings="displayed"
         :captions="captions"
+        :story-active="storyActive"
         presentation
         @pick="select"
         @interact="showHint = false"
-      />
+      >
+        <button :disabled="storyBookmarks.length < 2" :title="storyBookmarks.length < 2 ? '至少保存两个相机书签后开始汇报' : '按保存顺序依次汇报，Esc 结束'" @click="startStory"><Presentation />汇报演示</button>
+      </Canvas>
+      <section v-if="storyActive" class="dcim-story-controls" aria-label="汇报演示">
+        <span class="story-progress">第 {{ storyIndex + 1 }} / {{ storyBookmarks.length }} 站</span>
+        <strong class="story-title">{{ storyBookmarks[storyIndex]?.name }}</strong>
+        <button :disabled="storyIndex===0" @click="goStory(storyIndex-1)"><ChevronLeft />上一站</button>
+        <button :disabled="storyIndex===storyBookmarks.length-1" :title="storyIndex===storyBookmarks.length-1?'已到最后一站，可结束演示':''" @click="goStory(storyIndex+1)">下一站<ChevronRight /></button>
+        <button class="story-end" @click="endStory">结束演示</button>
+      </section>
       <div v-if="showHint" class="dcim-scene-label"><small>拖动旋转 · 滚轮缩放 · 双击聚焦 · F 全屏</small></div>
       <button class="dcim-list-toggle" :aria-label="listOpen ? '收起对象列表' : '展开对象列表'" :title="listOpen ? '收起对象列表' : '展开对象列表'" @click="listOpen = !listOpen">
         <PanelLeftClose v-if="listOpen" /><PanelLeftOpen v-else />

@@ -538,6 +538,15 @@ function deleteBookmark(id:string){
  doc.value.cameraBookmarks=doc.value.cameraBookmarks?.filter(bookmark=>bookmark.id!==id)
  if(!doc.value.cameraBookmarks?.length)delete doc.value.cameraBookmarks
 }
+function moveBookmark(id:string,offset:-1|1){
+ const bookmarks=doc.value?.cameraBookmarks
+ const index=bookmarks?.findIndex(bookmark=>bookmark.id===id)??-1
+ const target=index+offset
+ if(!bookmarks||index<0||target<0||target>=bookmarks.length)return
+ const [bookmark]=bookmarks.splice(index,1)
+ bookmarks.splice(target,0,bookmark)
+ feedback('已调整汇报顺序：'+bookmark.name)
+}
 const locked=computed(()=>!!current.value&&[current.value,...parents(current.value)].some(n=>n.locked))
 const hidden=computed(()=>!!current.value&&[current.value,...parents(current.value)].some(n=>n.hidden))
 function commitTransform(value:Partial<Model>){
@@ -1079,6 +1088,7 @@ onBeforeUnmount(() => {
         @camera="Object.assign(doc.defaultCamera, $event)"
         @bookmark-save="saveBookmark"
         @bookmark-delete="deleteBookmark"
+        @bookmark-move="moveBookmark"
         @notice="feedback"
       >
         <template v-if="!preview"

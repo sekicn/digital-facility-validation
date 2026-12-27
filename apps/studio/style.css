@@ -728,6 +728,11 @@ canvas {
   justify-content: flex-start;
   overflow-wrap: anywhere;
 }
+.bookmark-order {
+  margin-right: 6px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .bookmark-list > p {
   margin: 6px;
   color: var(--muted);
