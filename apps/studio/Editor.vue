@@ -171,6 +171,7 @@ const bindingProtocol=computed(()=>sources.value.find(s=>s.id===binding.value?.s
 const scenes=ref<Workspace['scenes']>([]),versions=ref<Workspace['versions']>([])
 const projects=ref<HTMLDialogElement>()
 const entryPicker=ref<HTMLDialogElement>(),candidates=ref<string[]>([]),entry=ref(''),pendingFile=ref<File>(),pendingRoot=ref('')
+const ownModelInput=ref<HTMLInputElement>(),pendingPlacement=ref(false)
 const autoState=ref(''),compare=ref<Scene>()
 let autosave=0,retryDelay=1500
 let disposed=false,sceneGeneration=0,editGeneration=0,draftLoading=0
@@ -430,8 +431,9 @@ async function login() {
   password.value = ''
   await load(true)
 }
-async function upload(e: Event) {
+async function upload(e: Event, place = false) {
   assetQuery.value = ''
+  pendingPlacement.value = place
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
@@ -443,6 +445,7 @@ async function upload(e: Event) {
 }
 async function uploadVersion(e:Event,a:Asset){
  const input=e.target as HTMLInputElement
+ pendingPlacement.value=false
  const file=input.files?.[0]
  input.value=''
  if(!file)return
@@ -461,10 +464,17 @@ async function uploadFile(file:File,entryName='',rootId=''){
   pendingFile.value=file
   entryPicker.value?.showModal()
  }else{
+  const place=pendingPlacement.value
+  pendingPlacement.value=false
   pendingFile.value=undefined
   pendingRoot.value=''
   entryPicker.value?.close()
   await load()
+  const asset=assets.value.find(asset=>asset.id===result.id)
+  if(place&&asset&&doc.value&&!doc.value.nodes.length){
+   add(asset)
+   feedback('模型已放入场景，可在右侧命名。')
+  }
  }
 }
 function add(a: Asset) {
@@ -1074,13 +1084,16 @@ onBeforeUnmount(() => {
             </ol>
           </nav>
           <div v-if="!doc.nodes.length" class="template-actions">
-            <strong>从模板开始，或导入自己的 GLB</strong>
-            <p>模板提供可编辑的真实模型和合理布局，不包含虚构读数。</p>
+            <strong>快速试用演示场景</strong>
+            <p>内置真实模型；连接本机测试来源后，展示页持续标明“测试数据”。</p>
             <button class="outline" :disabled="busy" aria-label="从机房模板开始" @click="action(()=>template('room'))"><Box/>使用机房模板</button>
             <button class="outline" :disabled="busy" aria-label="从泵站模板开始" @click="action(()=>template('pump'))"><Box/>使用泵站模板</button>
             <button class="outline" :disabled="busy" @click="action(()=>template('room-space'))"><Box/>使用机房空间样板</button>
             <button class="outline" :disabled="busy" @click="action(()=>template('pump-space'))"><Box/>使用泵站空间样板</button>
-            <small>已有模型？使用左侧“导入模型”，再点击缩略图加入场景。</small>
+            <strong>从自己的模型开始</strong>
+            <button class="primary guide-own-model" aria-label="选择自己的 GLB / ZIP 模型" :disabled="busy" @click="ownModelInput?.click()"><Upload/>选择 GLB / ZIP</button>
+            <input ref="ownModelInput" hidden aria-label="导入自己的模型" type="file" accept=".glb,.zip" :disabled="busy" @change="upload($event,true)"/>
+            <small>上传后自动放入场景并选中，可立即命名、绑定或预览。</small>
           </div>
           <button v-else-if="!guideReady || doc.nodes.some(n=>n.kind!=='group'&&!n.bindingId)" class="outline guide-action" @click="configureFirst"><Database/>{{bindingNext}}</button>
           <div v-else class="guide-complete"><button class="outline" @click="action(togglePreview)"><Play/>预览大屏</button><button v-if="isOwner" class="primary" @click="openPublish()"><Upload/>发布配置</button></div>

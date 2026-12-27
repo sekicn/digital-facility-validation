@@ -361,8 +361,15 @@ test('首项目指引直接创建模板，并为内置测试来源提供可验�
   const { login } = await fixture(t)
   const page = await login()
   await page.getByRole('navigation', { name: '项目交付步骤' }).waitFor()
-  await page.getByText('从模板开始，或导入自己的 GLB', { exact: false }).waitFor()
+  assert.equal(await page.getByText('快速试用演示场景', { exact: true }).count(), 1)
+  assert.equal(await page.getByText('从自己的模型开始', { exact: true }).count(), 1)
+  assert.equal(await page.getByText(/连接本机测试来源后.*测试数据/).count(), 1)
   await page.screenshot({ path: 'evidence/dcim-onboarding.png' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await settle(page)
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 390)
+  await button(page, '选择自己的 GLB / ZIP 模型').scrollIntoViewIfNeeded()
+  await page.screenshot({ path: 'evidence/pe-onboarding-mobile.png' })
   const placeholderContrast = await page.getByLabel('搜索对象', { exact: true }).evaluate((input) => {
     const luminance = (color) => {
       const channels = color.match(/[\d.]+/g).slice(0, 3).map((value) => Number(value) / 255)
@@ -402,6 +409,7 @@ test('首项目指引直接创建模板，并为内置测试来源提供可验�
   await button(page, '项目交付指引').click()
   await page.getByRole('navigation', { name: '项目交付步骤' }).waitFor()
   await button(page, '预览').click()
+  await page.locator('.dcim-header .badge').filter({ hasText: '测试数据' }).waitFor()
   await button(page, '进入全屏').click()
   await page.locator('.dcim-shell[data-display-mode=immersive], .dcim-shell[data-display-mode=native]').waitFor()
   await page.keyboard.press('Escape')
@@ -823,9 +831,22 @@ test('PE 两个独立空场景上传、定位、绑定 REST、只读发布后经
     await naming.getByLabel('场景名称', {exact:true}).fill(asset+'监测')
     await button(naming, '确定').click()
     await pageName(editor, asset+'监测')
-    await editor.getByLabel('导入模型').setInputFiles('packages/test-fixtures/'+asset+'.glb')
-    await editor.getByTitle('加入场景 · '+asset+'.glb').click()
+    if (key === 'room') {
+      const start = button(editor, '选择自己的 GLB / ZIP 模型')
+      assert.equal(await start.count(), 1)
+      const chooser = editor.waitForEvent('filechooser')
+      await start.press('Enter')
+      await (await chooser).setFiles('packages/test-fixtures/'+asset+'.glb')
+    } else {
+      await editor.getByLabel('导入模型').setInputFiles('packages/test-fixtures/'+asset+'.glb')
+      await editor.getByTitle('加入场景 · '+asset+'.glb').click()
+    }
     await editor.locator('footer').filter({hasText:'已载入 1 / 1'}).waitFor()
+    if (key === 'room') {
+      await editor.getByLabel('实例名称', { exact: true }).fill('北侧机架')
+      await editor.getByLabel('实例名称', { exact: true }).press('Tab')
+      await editor.screenshot({ path: 'evidence/pe-own-model-editor.png' })
+    }
     await button(editor,'属性').click()
     const position = editor.getByLabel('位置 · mX',{exact:true})
     await position.fill(String(x))
@@ -841,6 +862,7 @@ test('PE 两个独立空场景上传、定位、绑定 REST、只读发布后经
     assert.match((await stream).headers()['content-type'], /text\/event-stream/)
     await viewer.locator('.reading').filter({hasText:'24.1'}).waitFor()
     await viewer.locator('footer').filter({hasText:'已载入 1 / 1'}).waitFor()
+    if (key === 'room') assert.match(await viewer.locator('.dcim-detail h2').innerText(), /北侧机架/)
     await put({temperature})
     await viewer.locator('.critical .reading').filter({hasText:String(temperature)}).waitFor()
     await viewer.locator('.quality[data-quality=live]').waitFor()

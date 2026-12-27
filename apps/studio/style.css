@@ -1304,6 +1304,9 @@ pre {
 .template-actions button {
   padding-inline: 6px;
 }
+.template-actions .guide-own-model {
+  grid-column: 1 / -1;
+}
 .guide-action {
   width: 100%;
   margin-top: 10px;
