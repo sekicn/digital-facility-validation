@@ -172,6 +172,62 @@ const listedNodes = computed(() => {
   const query = objectQuery.value.trim().toLowerCase()
   return nodes.filter(node => (!query || node.name.toLowerCase().includes(query)) && inGroup(node, groupFilter.value))
 })
+interface MetricEntry {
+  node: Model
+  reading: Reading
+  precision?: number
+}
+interface MetricGroup {
+  key: string
+  label: string
+  unit: string
+  entries: MetricEntry[]
+}
+const selectedMetricKey = ref('')
+const comparisonGroups = computed(() => {
+  const groups = new Map<string, MetricGroup>()
+  for (const node of visibleNodes.value) {
+    if (node.kind === 'group' || !bindingId(node) || !inGroup(node, groupFilter.value)) continue
+    const card = cardFor(node)
+    if (!card) continue
+    const primary = readingFor(node)
+    const fields = [
+      { label: card.label, unit: card.unit, precision: card.precision, reading: primary },
+      ...(card.fields ?? []).map((field, index) => ({
+        ...field,
+        reading: primary.fields?.[index] ?? unavailable(primary.quality === 'live' ? 'no_data' : primary.quality),
+      })),
+    ]
+    for (const field of fields) {
+      if (!field.label) continue
+      const key = JSON.stringify([field.label, field.unit])
+      const group = groups.get(key) ?? { key, label: field.label, unit: field.unit, entries: [] }
+      group.entries.push({ node, reading: field.reading, precision: field.precision })
+      groups.set(key, group)
+    }
+  }
+  return [...groups.values()].filter(group => {
+    if (new Set(group.entries.map(entry => entry.node.id)).size < 2) return false
+    const types = new Set(group.entries.filter(entry => entry.reading.value !== null).map(entry => typeof entry.reading.value))
+    return types.size === 1 && types.has('number')
+  })
+})
+const currentComparison = computed(() => comparisonGroups.value.find(group => group.key === selectedMetricKey.value) ?? comparisonGroups.value[0])
+watch(comparisonGroups, groups => {
+  if (!groups.some(group => group.key === selectedMetricKey.value)) selectedMetricKey.value = groups[0]?.key ?? ''
+})
+function isLiveMetric(reading: Reading) {
+  return reading.quality === 'live' && typeof reading.value === 'number' && Number.isFinite(reading.value)
+}
+const comparisonLiveCount = computed(() => currentComparison.value?.entries.filter(entry => isLiveMetric(entry.reading)).length ?? 0)
+const comparisonMax = computed(() => Math.max(0, ...(currentComparison.value?.entries ?? []).filter(entry => isLiveMetric(entry.reading)).map(entry => Math.abs(entry.reading.value as number))))
+const rankedComparisonEntries = computed(() => [...(currentComparison.value?.entries ?? [])].sort((a, b) => {
+  const live = Number(isLiveMetric(b.reading)) - Number(isLiveMetric(a.reading))
+  return live || (isLiveMetric(a.reading) && isLiveMetric(b.reading) ? Number(b.reading.value) - Number(a.reading.value) : 0)
+}))
+function comparisonBarWidth(reading: Reading) {
+  return isLiveMetric(reading) && comparisonMax.value ? Math.abs(reading.value as number) / comparisonMax.value * 100 : 0
+}
 const summary = computed(() => {
   const readings = boundNodes.value.map(node => ({ node, reading: readingFor(node) }))
   return {
@@ -524,6 +580,22 @@ onBeforeUnmount(() => {
           <div class="dcim-timestamp"><Database /><span>本次接收<small>{{ reading.receivedAt ? new Date(reading.receivedAt).toLocaleString('zh-CN', { hour12: false }) : '尚无接收记录' }}</small></span></div>
           <p v-if="reading.observedAt" class="dcim-observed">采集时间 {{ new Date(reading.observedAt).toLocaleString('zh-CN', { hour12: false }) }}</p>
         </article>
+        <details class="dcim-compare">
+          <summary>指标对比</summary>
+          <div v-if="comparisonGroups.length && currentComparison" class="comparison-content">
+            <Choice compact label="对比指标" v-model="selectedMetricKey" :options="comparisonGroups.map(group=>({value:group.key,label:group.label+(group.unit?' · '+group.unit:'')}))"/>
+            <small>同标签同单位 · 实时 {{ comparisonLiveCount }} / {{ currentComparison.entries.length }} 个读数</small>
+            <div class="comparison-list">
+              <button v-for="entry in rankedComparisonEntries" :key="entry.node.id" class="comparison-row" :data-status="entry.reading.status" @click="select(entry.node.id, true)">
+                <span class="comparison-name">{{ entry.node.name }}</span>
+                <strong>{{ format(entry.reading.value, entry.precision) }} <small v-if="entry.reading.value !== null">{{ currentComparison.unit }}</small></strong>
+                <small>{{ labels[entry.reading.quality] }}<template v-if="['warning','critical'].includes(entry.reading.status)"> · {{ statusLabel(entry.reading) }}</template></small>
+                <i class="comparison-bar" :style="{ width: comparisonBarWidth(entry.reading) + '%' }" />
+              </button>
+            </div>
+          </div>
+          <p v-else class="comparison-empty">当前没有同标签、同单位的可比较数值指标。</p>
+        </details>
       </aside>
 
       <section class="dcim-events" :class="{attention:attention.length}" aria-label="越限与数据质量">
