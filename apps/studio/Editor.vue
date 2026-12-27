@@ -73,7 +73,6 @@ watch(()=>sourceForm.value.protocol,(protocol)=>{if(['sse','ws'].includes(protoc
 const secret=ref(''),selectedSource=ref('')
 const releaseDays=ref(1)
 const validExpiry = computed(() => Number.isInteger(releaseDays.value) && releaseDays.value >= 1 && releaseDays.value <= 30)
-const unconfigured = computed(() => doc.value?.bindings.filter(b => !b.sourceVersion || !b.externalDeviceId).length ?? 0)
 const role=ref<'owner'|'editor'>('owner'),actor=ref('')
 const isOwner=computed(()=>role.value==='owner')
 interface AuditEntry {event:string;result:string;targetDigest:string;createdAt:number;actor:string;ipDigest:string}
@@ -145,11 +144,14 @@ function reuseDevice(id:string){
  doc.value!.bindings.push(b)
  current.value.bindingId=b.id
 }
-const mappingIssue = computed(() => {
-  const b = binding.value
+function configurationIssue(b?: Binding) {
   if (!b) return ''
   if (!b.sourceVersion) return '选择数据源。缺少凭证时，请联系 Owner。'
+  const sourceConfig = sources.value.find(source => source.id === b.sourceVersion)
+  if (!sourceConfig) return '选择已登记的数据源。'
   if (!b.externalDeviceId) return '填写数据源中的设备 ID，例如 A。'
+  if (!b.deviceIdPath && sourceConfig.mode !== 'device') return '填写设备 ID 路径，例如 /id。'
+  if (!b.fieldPath) return '填写读数字段路径。'
   for (const [key, label] of Object.entries(paths)) {
     const path = b[key as keyof typeof paths]
     if (path && (!path.startsWith('/') || /~(?![01])/.test(path) || path.length > 200))
@@ -161,7 +163,8 @@ const mappingIssue = computed(() => {
   if (b.rules?.some(rule => typeof rule.operand !== b.valueType || (b.valueType !== 'number' && rule.op !== 'eq')))
     return '检查优先规则的比较值类型，文本和布尔字段仅支持等于。'
   return ''
-})
+}
+const mappingIssue = computed(() => configurationIssue(binding.value))
 const bindingMode=computed(()=>sources.value.find(s=>s.id===binding.value?.sourceVersion)?.mode)
 const bindingProtocol=computed(()=>sources.value.find(s=>s.id===binding.value?.sourceVersion)?.protocol??'rest')
 
@@ -207,7 +210,8 @@ async function template(key:string){
 }
 async function configureFirst(){
  if(!doc.value)return
- const target=doc.value.nodes.find(n=>n.kind!=='group'&&!n.bindingId)??doc.value.nodes.find(n=>n.kind!=='group')
+ const review=doc.value.bindings.find(b=>configurationIssue(b)||diagnosticStatus(b)!=='live')
+ const target=(review?doc.value.nodes.find(n=>n.bindingId===review.id):undefined)??doc.value.nodes.find(n=>n.kind!=='group'&&!n.bindingId)??doc.value.nodes.find(n=>n.kind!=='group')
  if(!target)return
  pickNode(target.id)
  await nextTick()
@@ -296,6 +300,28 @@ const selected = ref(''),
 const result = ref<Reading & {diagnostics?:{httpStatus?:number,durationMs?:number,sample?:string,truncated?:boolean}}>()
 const current = computed(() => doc.value?.nodes.find((n) => n.id === selected.value))
 const binding = computed(() => doc.value?.bindings.find((b) => b.id === current.value?.bindingId))
+const checks = ref<Record<string, { signature: string; quality: Reading['quality']; at: number }>>({})
+const checkNow = ref(Date.now())
+const configuredBindings = computed(() => doc.value?.bindings.filter(b => !configurationIssue(b)) ?? [])
+const unconfigured = computed(() => (doc.value?.bindings.length ?? 0) - configuredBindings.value.length)
+function diagnosticStatus(b: Binding) {
+  const check = checks.value[b.id]
+  if (!check || check.signature !== JSON.stringify(b)) return 'untested'
+  if (check.quality !== 'live') return 'failed'
+  return checkNow.value - check.at > b.maxAgeSeconds * 1000 ? 'expired' : 'live'
+}
+const verifiedBindings = computed(() => configuredBindings.value.filter(b => diagnosticStatus(b) === 'live'))
+const diagnosticIssues = computed(() => configuredBindings.value.filter(b => ['failed', 'expired'].includes(diagnosticStatus(b))).length)
+const untestedBindings = computed(() => configuredBindings.value.length - verifiedBindings.value.length - diagnosticIssues.value)
+const guideReady = computed(() => configuredBindings.value.length > 0 && verifiedBindings.value.length === configuredBindings.value.length)
+const staticObjects = computed(() => doc.value?.nodes.filter(n => n.kind !== 'group' && !n.bindingId &&
+  !(n.inherit && doc.value?.nodes.find(parent => parent.id === n.parentId)?.bindingId)).length ?? 0)
+const bindingNext = computed(() => {
+  if (unconfigured.value) return '完善绑定配置'
+  if (diagnosticIssues.value) return '重新测试映射'
+  if (verifiedBindings.value.length < configuredBindings.value.length) return '测试当前绑定'
+  return doc.value?.bindings.length ? '配置下一台设备' : '配置首台设备'
+})
 const dirty = computed(() => JSON.stringify(doc.value) !== saved.value)
 const axes = ['X', 'Y', 'Z']
 const icons = { translate: Move, rotate: Rotate3D, scale: Scaling, select: MousePointer2 }
@@ -644,9 +670,14 @@ function online(){
  if(dirty.value&&autoState.value!=='版本冲突')scheduleSave(0)
 }
 
-async function publish() {
-  if (!validExpiry.value) {
-    publishDialog.value?.showModal()
+function openPublish() {
+  checkNow.value = Date.now()
+  publishDialog.value?.showModal()
+}
+async function publish(confirmed = false) {
+  checkNow.value = Date.now()
+  if (!validExpiry.value || unconfigured.value || (!confirmed && diagnosticIssues.value)) {
+    openPublish()
     return
   }
   if (dirty.value) await save()
@@ -676,6 +707,8 @@ async function testBinding() {
   const before = JSON.stringify(binding.value)
   const reading = await api<Reading>('manage/test', 'POST', binding.value)
   if (JSON.stringify(binding.value) !== before) return
+  checks.value[binding.value!.id] = { signature: before, quality: reading.quality, at: Date.now() }
+  checkNow.value = Date.now()
   result.value = reading
   await nextTick()
   inspector.value?.querySelector('output')?.scrollIntoView({block: 'nearest'})
@@ -823,7 +856,7 @@ onBeforeUnmount(() => {
       </button>
       <button v-if="!preview&&!guideVisible" class="outline" title="项目交付指引" @click="toggleGuide(true)"><CircleCheck/>项目交付指引</button>
       <button v-if="!preview&&isOwner" class="icon" title="审计日志" aria-label="审计日志" @click="action(openAudit)"><ScrollText /></button>
-      <button v-if="!preview&&isOwner" class="icon" title="发布设置" aria-label="发布设置" @click="publishDialog?.showModal()"><Settings2 /></button>
+      <button v-if="!preview&&isOwner" class="icon" title="发布设置" aria-label="发布设置" @click="openPublish()"><Settings2 /></button>
       <button v-if="!preview&&isOwner" class="primary" @click="action(publish)" :disabled="busy || !doc.nodes.length">
         <Upload />发布只读版
       </button>
@@ -865,12 +898,15 @@ onBeforeUnmount(() => {
     <dialog ref="publishDialog" class="app-dialog" aria-labelledby="publish-title">
       <h2 id="publish-title">发布配置</h2>
       <p>发布会固定当前场景、模型版本和公开展示字段。后续修改草稿不会影响已发布页面。</p>
-      <dl class="publish-check"><dt>场景对象</dt><dd>{{doc.nodes.length}} 个</dd><dt>已配置绑定</dt><dd>{{doc.bindings.length}} 个</dd><dt>草稿版本</dt><dd>{{dirty ? "将先保存更改" : "r" + doc.revision}}</dd><dt>访问范围</dt><dd>仅当前只读版本</dd></dl>
+      <dl class="publish-check"><dt>场景对象</dt><dd>{{doc.nodes.length}} 个</dd><dt>配置完整</dt><dd data-check="configured">{{configuredBindings.length}} 个</dd><dt>本次验证</dt><dd data-check="verified">{{verifiedBindings.length}} 个</dd><dt>未绑定对象</dt><dd data-check="static">{{staticObjects}} 个</dd><dt>草稿版本</dt><dd>{{dirty ? "将先保存更改" : "r" + doc.revision}}</dd><dt>访问范围</dt><dd>仅当前只读版本</dd></dl>
       <label>分享有效期（天）<input type="number" min="1" max="30" v-model.number="releaseDays" :aria-invalid="!validExpiry"/></label>
       <p v-if="!validExpiry" role="alert">请填写 1 至 30 的整数。</p>
-      <p v-if="unconfigured" class="publish-test">{{unconfigured}} 个绑定缺少来源或设备 ID，请返回数据绑定检查。</p>
+      <p v-if="unconfigured" data-publish-issue="configuration" class="publish-test">{{unconfigured}} 个绑定配置不完整，请返回数据绑定完善来源、设备与路径。</p>
+      <p v-else-if="diagnosticIssues" data-publish-issue="diagnostic" class="publish-test">{{diagnosticIssues}} 个绑定本次诊断失败或已过期，请重新测试；继续发布不代表实时数据正常。</p>
+      <p v-else-if="untestedBindings" class="publish-test">{{untestedBindings}} 个完整配置尚未在本次会话验证，数量不代表实时有效。</p>
+      <p v-if="staticObjects" class="publish-test">未绑定对象按静态模型展示，不要求绑定。</p>
       <p v-if="doc.bindings.some(b=>b.sourceVersion===defaultSource)" class="publish-test">当前包含本机测试来源，发布页会持续标记“测试环境 · 测试数据”。</p>
-      <div class="dialog-actions"><button @click="publishDialog?.close()">取消</button><button class="primary" :disabled="busy||!doc.nodes.length||!validExpiry" @click="publishDialog?.close();action(publish)"><Upload/>确认发布</button></div>
+      <div class="dialog-actions"><button @click="publishDialog?.close()">取消</button><button class="primary" :disabled="busy||!doc.nodes.length||!validExpiry||unconfigured>0" @click="publishDialog?.close();action(()=>publish(true))"><Upload/>确认发布</button></div>
     </dialog>
     <dialog ref="auditDialog" class="app-dialog audit-dialog" aria-labelledby="audit-title">
       <h2 id="audit-title">审计日志</h2>
@@ -986,7 +1022,7 @@ onBeforeUnmount(() => {
         <details><summary>场景版本</summary><button @click="action(snapshot)">保存命名版本</button>
           <div v-for="v in versions" :key="v.id" class="row">{{v.name}}<button @click="action(()=>restoreVersion(v.id))">恢复</button></div>
         </details>
-        <details v-if="isOwner"><summary>发布设置</summary><p>有效期默认 1 天，可设为 1–30 天。发布快照与后续草稿隔离。</p><button @click="publishDialog?.showModal()">打开发布配置</button></details>
+        <details v-if="isOwner"><summary>发布设置</summary><p>有效期默认 1 天，可设为 1–30 天。发布快照与后续草稿隔离。</p><button @click="openPublish()">打开发布配置</button></details>
         <details v-if="isOwner&&releases.length">
           <summary>发布记录</summary>
           <div v-for="r of releases" :key="r.id" class="row">
@@ -1033,8 +1069,8 @@ onBeforeUnmount(() => {
           <nav aria-label="项目交付步骤">
             <ol class="guide-steps">
               <li :data-state="doc.nodes.length?'done':'current'"><span><CircleCheck v-if="doc.nodes.length"/><Box v-else/></span><div><strong>准备场景</strong><p>选择真实 GLB 模板，或导入自己的模型。</p></div></li>
-              <li :data-state="doc.bindings.length?'done':doc.nodes.length?'current':'pending'"><span><Database/></span><div><strong>绑定真实数据</strong><p>选择对象，确认设备 ID、字段路径与阈值。</p></div></li>
-              <li :data-state="doc.bindings.length?'current':'pending'"><span><Play/></span><div><strong>{{isOwner?'预览并发布':'预览并检查'}}</strong><p>{{isOwner?'检查大屏和异常状态，生成独立只读链接。':'检查大屏和异常状态，由 Owner 生成只读链接。'}}</p></div></li>
+              <li :data-state="guideReady?'done':doc.nodes.length?'current':'pending'"><span><Database/></span><div><strong>绑定真实数据</strong><p>选择对象，确认设备 ID、字段路径与阈值。</p></div></li>
+              <li :data-state="guideReady?'current':'pending'"><span><Play/></span><div><strong>{{isOwner?'预览并发布':'预览并检查'}}</strong><p>{{isOwner?'检查大屏和异常状态，生成独立只读链接。':'检查大屏和异常状态，由 Owner 生成只读链接。'}}</p></div></li>
             </ol>
           </nav>
           <div v-if="!doc.nodes.length" class="template-actions">
@@ -1046,8 +1082,8 @@ onBeforeUnmount(() => {
             <button class="outline" :disabled="busy" @click="action(()=>template('pump-space'))"><Box/>使用泵站空间样板</button>
             <small>已有模型？使用左侧“导入模型”，再点击缩略图加入场景。</small>
           </div>
-          <button v-else-if="doc.nodes.some(n=>n.kind!=='group'&&!n.bindingId)" class="outline guide-action" @click="configureFirst"><Database/>{{doc.bindings.length ? '配置下一台设备' : '配置首台设备'}}</button>
-          <div v-else class="guide-complete"><button class="outline" @click="action(togglePreview)"><Play/>预览大屏</button><button v-if="isOwner" class="primary" @click="publishDialog?.showModal()"><Upload/>发布配置</button></div>
+          <button v-else-if="!guideReady || doc.nodes.some(n=>n.kind!=='group'&&!n.bindingId)" class="outline guide-action" @click="configureFirst"><Database/>{{bindingNext}}</button>
+          <div v-else class="guide-complete"><button class="outline" @click="action(togglePreview)"><Play/>预览大屏</button><button v-if="isOwner" class="primary" @click="openPublish()"><Upload/>发布配置</button></div>
           <details class="guide-help"><summary>操作提示与快捷键</summary><p>W / E / R 切换工具，F 聚焦，Ctrl / ⌘ + S 保存。所有字段修改后会自动保存。</p></details>
         </section>
         <template v-if="sceneSettings"><h2>场景环境</h2><template v-if="doc.environment">

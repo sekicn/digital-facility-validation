@@ -264,6 +264,62 @@ test('附加流量缺失计入告警，主指标仍显示真实状态，同一�
   await viewer.close()
 })
 
+test('PE 发布前区分完整配置、当前诊断与静态对象', { timeout: 90000 }, async t => {
+  const { login } = await fixture(t)
+  const page = await login()
+  const issues = []
+  await createTemplate(page, 'room', true)
+  const dialog = page.locator('dialog[aria-labelledby="publish-title"]')
+  await button(page, '发布设置').click()
+  for (const [key, value] of [['configured', '0 个'], ['verified', '0 个'], ['static', '3 个']]) {
+    const metric = dialog.locator(`[data-check=${key}]`)
+    if (!await metric.count() || await metric.innerText() !== value) issues.push(`静态发布计数错误：${key}`)
+  }
+  if (!await dialog.getByText('未绑定对象按静态模型展示，不要求绑定。', { exact: true }).count()) issues.push('缺少静态发布说明')
+  await page.screenshot({ path: 'evidence/pe-publish-static.png' })
+  await button(dialog, '取消').click()
+  assert.ok((await publish(page)).includes('#'), '纯静态场景应可发布')
+  await button(page, '配置首台设备').click()
+  await button(page, '绑定设备').click()
+  const guideStep = page.locator('.guide-steps li').nth(1)
+  if (await guideStep.getAttribute('data-state') === 'done') issues.push('未测试绑定被引导标为完成')
+  await button(page, '测试映射').click()
+  await assertMappingLive(page)
+  if (await guideStep.getAttribute('data-state') !== 'done') issues.push('真实测试成功后引导未完成')
+  await button(page, '发布设置').click()
+  for (const [key, value] of [['configured', '1 个'], ['verified', '1 个'], ['static', '2 个']]) {
+    const metric = dialog.locator(`[data-check=${key}]`)
+    if (!await metric.count() || await metric.innerText() !== value) issues.push(`有效发布计数错误：${key}`)
+  }
+  await page.screenshot({ path: 'evidence/pe-publish-valid.png' })
+  await button(dialog, '取消').click()
+  const path = page.getByLabel('读数字段路径', { exact: true })
+  await path.fill('/metrics/not-found')
+  await button(page, '测试映射').click()
+  await page.locator('.mapping-result[data-quality=no_data]').waitFor()
+  if (await guideStep.getAttribute('data-state') === 'done') issues.push('诊断失败仍被引导标为完成')
+  await button(page, '发布只读版').click()
+  await Promise.race([dialog.waitFor(), page.locator('.share').waitFor()])
+  if (!await dialog.evaluate(element => element.open)) {
+    issues.push('诊断失败没有发布前提示')
+    await page.locator('.share button').click()
+  } else {
+    if (!await dialog.locator('[data-publish-issue=diagnostic]').count()) issues.push('缺少诊断失败发布提示')
+    await page.screenshot({ path: 'evidence/pe-publish-diagnostic.png' })
+    await button(dialog, '取消').click()
+  }
+  await path.fill('')
+  await button(page, '发布只读版').click()
+  await page.waitForFunction(() => document.querySelector('#publish-title')?.closest('dialog')?.open || document.querySelector('.notice[role=alert]'))
+  if (!await dialog.evaluate(element => element.open)) issues.push('配置缺口没有发布前提示')
+  else {
+    if (!await dialog.locator('[data-publish-issue=configuration]').count()) issues.push('缺少配置缺口提示')
+    if (!await button(dialog, '确认发布').isDisabled()) issues.push('配置不完整仍可确认发布')
+    await button(dialog, '取消').click()
+  }
+  assert.deepEqual(issues, [])
+})
+
 test('首项目指引直接创建模板，并为内置测试来源提供可验证的映射默认值', { timeout: 90000 }, async (t) => {
   const { login } = await fixture(t)
   const page = await login()
