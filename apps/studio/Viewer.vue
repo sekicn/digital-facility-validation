@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { labels, matchedComparison, unavailable, type Readings, type Reading } from '../../packages/data-contract'
 import type { Manifest, Model, Scene } from '../../packages/scene-contract'
 import { api } from './api'
@@ -58,9 +58,10 @@ let clock = 0
 function format(value: number | string | boolean | null, precision?: number) {
   return typeof value === 'number' && precision !== undefined ? value.toFixed(precision) : value ?? '—'
 }
+const nodeLookup = computed(() => new Map((doc.value?.nodes ?? []).map(node => [node.id, node])))
 const visibleNodes = computed(() => {
   const nodes = doc.value?.nodes ?? []
-  const lookup = new Map(nodes.map((node) => [node.id, node]))
+  const lookup = nodeLookup.value
   return nodes.filter((node) => {
     for (let parent: Model | undefined = node; parent; parent = parent.parentId ? lookup.get(parent.parentId) : undefined)
       if (parent.hidden) return false
@@ -83,22 +84,37 @@ function readingFor(node?: Model): Reading {
 }
 const boundNodes = computed(() => sceneObjects.value.filter(node => bindingId(node)))
 const otherNodes = computed(() => visibleNodes.value.filter(node => node.kind === 'group' || !bindingId(node)))
+const otherNodeIds = computed(() => new Set(otherNodes.value.map(node => node.id)))
+const groupPaths = computed(() => {
+  const paths = new Map<string, string>()
+  function visit(node: Model): string {
+    const cached = paths.get(node.id)
+    if (cached !== undefined) return cached
+    const parent = node.parentId ? nodeLookup.value.get(node.parentId) : undefined
+    const path = node.kind === 'group'
+      ? [parent ? visit(parent) : '', node.name].filter(Boolean).join(' / ')
+      : parent ? visit(parent) : ''
+    paths.set(node.id, path)
+    return path
+  }
+  for (const node of doc.value?.nodes ?? []) visit(node)
+  return paths
+})
 function groupPath(node: Model) {
-  const lookup = new Map((doc.value?.nodes ?? []).map(node => [node.id, node]))
-  const names = []
-  for (let current: Model | undefined = node; current; current = current.parentId ? lookup.get(current.parentId) : undefined)
-    if (current.kind === 'group') names.unshift(current.name)
-  return names.join(' / ')
+  return groupPaths.value.get(node.id) ?? ''
 }
 function inGroup(node: Model, id: string) {
   if (!id) return true
-  const lookup = new Map((doc.value?.nodes ?? []).map(node => [node.id, node]))
-  for (let current: Model | undefined = node; current; current = current.parentId ? lookup.get(current.parentId) : undefined)
+  for (let current: Model | undefined = node; current; current = current.parentId ? nodeLookup.value.get(current.parentId) : undefined)
     if (current.id === id) return true
   return false
 }
 const visibleGroups = computed(() => visibleNodes.value.filter(node => node.kind === 'group'))
 const hasObjectFilters = computed(() => !!objectQuery.value || !!groupFilter.value || objectFilter.value !== 'bound')
+watch(objectFilter, value => {
+  if (value === 'bound') showAllObjects.value = false
+  if (value === 'all') showAllObjects.value = true
+})
 function clearObjectFilters() {
   objectQuery.value = ''
   groupFilter.value = ''
@@ -457,7 +473,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="dcim-object-list" role="group" aria-label="选择场景对象">
           <template v-for="(node, index) of listedNodes" :key="node.id">
-            <div v-if="otherNodes.includes(node) && (index===0 || !otherNodes.includes(listedNodes[index-1]))" class="dcim-other-label">其他对象</div>
+            <div v-if="otherNodeIds.has(node.id) && (index===0 || !otherNodeIds.has(listedNodes[index-1].id))" class="dcim-other-label">其他对象</div>
           <button
             class="node"
             :data-node-id="node.id"

@@ -306,6 +306,7 @@ const current = computed(() => doc.value?.nodes.find((n) => n.id === selected.va
 const binding = computed(() => doc.value?.bindings.find((b) => b.id === current.value?.bindingId))
 const checks = ref<Record<string, { signature: string; quality: Reading['quality']; at: number }>>({})
 const checkNow = ref(Date.now())
+let checkTimer = 0
 const configuredBindings = computed(() => doc.value?.bindings.filter(b => !configurationIssue(b)) ?? [])
 const unconfigured = computed(() => (doc.value?.bindings.length ?? 0) - configuredBindings.value.length)
 function diagnosticStatus(b: Binding) {
@@ -317,7 +318,7 @@ function diagnosticStatus(b: Binding) {
 const verifiedBindings = computed(() => configuredBindings.value.filter(b => diagnosticStatus(b) === 'live'))
 const diagnosticIssues = computed(() => configuredBindings.value.filter(b => ['failed', 'expired'].includes(diagnosticStatus(b))).length)
 const untestedBindings = computed(() => configuredBindings.value.length - verifiedBindings.value.length - diagnosticIssues.value)
-const guideReady = computed(() => configuredBindings.value.length > 0 && verifiedBindings.value.length === configuredBindings.value.length)
+const guideReady = computed(() => configuredBindings.value.length > 0 && !unconfigured.value && verifiedBindings.value.length === configuredBindings.value.length)
 const staticObjects = computed(() => doc.value?.nodes.filter(n => n.kind !== 'group' && !n.bindingId &&
   !(n.inherit && doc.value?.nodes.find(parent => parent.id === n.parentId)?.bindingId)).length ?? 0)
 const bindingNext = computed(() => {
@@ -422,6 +423,9 @@ function recover(){
  recovery.value=undefined
 }
 onMounted(async () => {
+  checkTimer = window.setInterval(() => {
+    if (Object.keys(checks.value).length) checkNow.value = Date.now()
+  }, 1000)
   try {
     await load(true)
   } catch (e) {
@@ -843,6 +847,7 @@ window.addEventListener('beforeunload', leave)
 window.addEventListener('online', online)
 onBeforeUnmount(() => {
  disposed=true
+ clearInterval(checkTimer)
  sceneGeneration++
  clearTimeout(autosave)
  clearTimeout(tipTimer)
@@ -939,6 +944,7 @@ onBeforeUnmount(() => {
       <dl class="publish-check"><dt>场景对象</dt><dd>{{doc.nodes.length}} 个</dd><dt>配置完整</dt><dd data-check="configured">{{configuredBindings.length}} 个</dd><dt>本次验证</dt><dd data-check="verified">{{verifiedBindings.length}} 个</dd><dt>未绑定对象</dt><dd data-check="static">{{staticObjects}} 个</dd><dt>草稿版本</dt><dd>{{dirty ? "将先保存更改" : "r" + doc.revision}}</dd><dt>访问范围</dt><dd>仅当前只读版本</dd></dl>
       <label>分享有效期（天）<input type="number" min="1" max="30" v-model.number="releaseDays" :aria-invalid="!validExpiry"/></label>
       <p v-if="!validExpiry" role="alert">请填写 1 至 30 的整数。</p>
+      <p v-if="doc.bindings.length" class="publish-test">诊断仅为单次检查，不代表持续实时有效。</p>
       <p v-if="unconfigured" data-publish-issue="configuration" class="publish-test">{{unconfigured}} 个绑定配置不完整，请返回数据绑定完善来源、设备与路径。</p>
       <p v-else-if="diagnosticIssues" data-publish-issue="diagnostic" class="publish-test">{{diagnosticIssues}} 个绑定本次诊断失败或已过期，请重新测试；继续发布不代表实时数据正常。</p>
       <p v-else-if="untestedBindings" class="publish-test">{{untestedBindings}} 个完整配置尚未在本次会话验证，数量不代表实时有效。</p>
