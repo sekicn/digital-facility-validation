@@ -423,6 +423,22 @@ export async function createApp(env = process.env) {
    res.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff'})
    hub.open(res.raw,id,scene,until)
   }
+  function workSse(res,id,until){
+   const {scene,permissions}=store.workReleaseTelemetryScene(id)
+   res.hijack()
+   res.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff'})
+   const write=res.raw.write.bind(res.raw)
+   res.raw.write=(chunk,encoding,callback)=>{
+    if(res.raw.destroyed)return false
+    try{
+     return write(store.workReleaseEvent(id,chunk,permissions),encoding,callback)
+    }catch{
+     res.raw.end()
+     return false
+    }
+   }
+   hub.open(res.raw,id,scene,until)
+  }
   function active(id) {
     const release = store.release(id)
     if (!release) fail(403, '发布不存在、已过期或已撤销')
@@ -495,6 +511,10 @@ export async function createApp(env = process.env) {
       api.get('/scene', async req => store.workReleaseSceneView(req.params.id))
       api.get('/models/:asset', async (req, res) => model(store.workReleaseAsset(req.params.id, req.params.asset), res))
       api.get('/telemetry', async req => store.workReleaseTelemetry(req.params.id, hub.snapshot))
+      api.get('/stream', async (req, res) => {
+        const until = Math.min(store.workRelease(req.params.id).expires, authorize(req, req.params.id))
+        return workSse(res, req.params.id, until)
+      })
       api.post('/offline', restricted, async (req, res) => {
         authorize(req, req.params.id)
         const bytes = await store.createWorkOffline(req.params.id, hub.snapshot)

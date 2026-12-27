@@ -595,9 +595,9 @@ export function openStore(dir, endpoint) {
     }
   }
   function workRelease(id) {
-    const row = get('SELECT document,digest FROM work_releases WHERE id=? AND revoked=0 AND expires>?', id, Date.now())
+    const row = get('SELECT document,digest,expires FROM work_releases WHERE id=? AND revoked=0 AND expires>?', id, Date.now())
     if (!row) fail(403, '作品发布不存在、已过期或已撤销')
-    return { digest: row.digest, document: JSON.parse(row.document) }
+    return { digest: row.digest, expires: row.expires, document: JSON.parse(row.document) }
   }
   function revokeWorkRelease(id, owner) {
     const result = run('UPDATE work_releases SET revoked=1 WHERE id=? AND owner=?', id, owner)
@@ -767,7 +767,7 @@ export function openStore(dir, endpoint) {
       reason: '',
     }
   }
-  async function workReleaseTelemetry(releaseId, snapshot) {
+  function workReleaseTelemetryScene(releaseId) {
     const deviceRows = runtimeRows(releaseId, 'device')
     if (!deviceRows.length) fail(403, '此发布未登记读数授权')
     const fieldRows = runtimeRows(releaseId, 'field')
@@ -804,7 +804,9 @@ export function openStore(dir, endpoint) {
     }
     const sceneRow = get("SELECT version FROM work_release_resources WHERE release=? AND kind='scene' LIMIT 1", releaseId)
     const scene = JSON.parse(get('SELECT document FROM versions WHERE id=?', sceneRow.version).document)
-    const readings = await snapshot({ ...scene, nodes, bindings })
+    return { scene: { ...scene, nodes, bindings }, permissions }
+  }
+  function projectWorkReadings(readings, permissions) {
     return Object.fromEntries(Object.entries(readings).map(([id, reading]) => {
       const permission = permissions[id]
       return [id, {
@@ -819,6 +821,18 @@ export function openStore(dir, endpoint) {
         })),
       }]
     }))
+  }
+  async function workReleaseTelemetry(releaseId, snapshot) {
+    const { scene, permissions } = workReleaseTelemetryScene(releaseId)
+    return projectWorkReadings(await snapshot(scene), permissions)
+  }
+  function workReleaseEvent(releaseId, chunk, permissions) {
+    workRelease(releaseId)
+    return chunk.toString().split('\n').map(line => {
+      if (!line.startsWith('data:')) return line
+      const readings = JSON.parse(line.slice(5))
+      return 'data: ' + JSON.stringify(projectWorkReadings(readings, permissions))
+    }).join('\n')
   }
   async function createWorkOffline(releaseId, snapshot) {
     workRelease(releaseId)
@@ -837,7 +851,7 @@ export function openStore(dir, endpoint) {
   return {
     check,source,publicCards,
     createWork,readWork,saveWork,publishWork,workRelease,revokeWorkRelease,previewWork,copyWork,
-    workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,createWorkOffline,
+    workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,workReleaseTelemetryScene,workReleaseEvent,createWorkOffline,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,
     auditLogs(limit=200){
