@@ -5,12 +5,14 @@ import { fileURLToPath } from 'node:url'
 import { zipSync } from 'fflate'
 
 const digest = (data) => createHash('sha256').update(data).digest('hex')
-export function createOfflinePackage({ releaseId, manifest, models, readings, collectedAt }) {
+export function createOfflinePackage({ releaseId, manifest, models, readings, collectedAt, includeViewer = true }) {
   const files = Object.create(null)
-  const root = fileURLToPath(new URL('../studio/dist/', import.meta.url))
-  for (const name of readdirSync(root, { recursive: true })) {
-    const path = join(root, name)
-    if (statSync(path).isFile()) files[name] = readFileSync(path)
+  if (includeViewer) {
+    const root = fileURLToPath(new URL('../studio/dist/', import.meta.url))
+    for (const name of readdirSync(root, { recursive: true })) {
+      const path = join(root, name)
+      if (statSync(path).isFile()) files[name] = readFileSync(path)
+    }
   }
   const json = (value) => Buffer.from(JSON.stringify(value))
   files['release/manifest.json'] = json(manifest)

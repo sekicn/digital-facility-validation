@@ -10,6 +10,8 @@ import Ajv from 'ajv'
 import { schema, initialScene, migrateScene } from '../../packages/scene-contract/index.ts'
 import { viewerScene } from '../../packages/scene-contract/visibility.ts'
 import { compileProject, parseProjectDocument } from '../../packages/project-contract/index.ts'
+import { refreshReadings } from '../studio/readings.ts'
+import { createOfflinePackage } from './offline.mjs'
 
 export const hash = (data) => createHash('sha256').update(data).digest('hex')
 export function fail(code, message) {
@@ -49,8 +51,8 @@ export function openStore(dir, endpoint) {
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000')
   const version = db.prepare('PRAGMA user_version').get().user_version
-  if(version>11)throw Error('数据库版本不兼容，请升级平台')
-  for(let i=version+1;i<=11;i++){
+  if(version>12)throw Error('数据库版本不兼容，请升级平台')
+  for(let i=version+1;i<=12;i++){
    db.exec(readFileSync(new URL('./migrations/'+String(i).padStart(3,'0')+'.sql',import.meta.url),'utf8'))
   }
   const get = (sql, ...params) => db.prepare(sql).get(...params)
@@ -526,7 +528,7 @@ export function openStore(dir, endpoint) {
     }
   }
   function validWorkAudience(audience) {
-    if (!audience || typeof audience !== 'object' || Array.isArray(audience) || Object.keys(audience).some(key => !['scenes', 'devices', 'fields'].includes(key)))
+    if (!audience || typeof audience !== 'object' || Array.isArray(audience) || Object.keys(audience).some(key => !['scenes', 'devices', 'fields', 'offline'].includes(key)))
       fail(400, '受众映射无效')
     const resources = workResources()
     const publicIds = new Set()
@@ -559,6 +561,8 @@ export function openStore(dir, endpoint) {
         result.fields[deviceId] = [...seen]
       }
     }
+    if (audience.offline !== undefined && typeof audience.offline !== 'boolean') fail(400, '离线授权必须为布尔值')
+    result.offline = audience.offline === true
     return result
   }
   function publishWork(workId, owner, expected, digest, expires, audience) {
@@ -582,6 +586,7 @@ export function openStore(dir, endpoint) {
       run('INSERT INTO work_releases(id,work,owner,revision,document,digest,expires,revoked,created) VALUES (?,?,?,?,?,?,?,0,?)',
         id, workId, owner, expected, JSON.stringify(publicDocument), digest, expires, Date.now())
       createWorkRuntime(id, document, access)
+      if (access.offline) run('INSERT INTO work_release_offline(release,allowed) VALUES (?,1)', id)
       db.exec('COMMIT')
       return { id, revision: expected, document: publicDocument }
     } catch (error) {
@@ -815,10 +820,24 @@ export function openStore(dir, endpoint) {
       }]
     }))
   }
+  async function createWorkOffline(releaseId, snapshot) {
+    workRelease(releaseId)
+    if (!get('SELECT allowed FROM work_release_offline WHERE release=? AND allowed=1', releaseId)) fail(403, '此作品发布未授予离线导出')
+    const release = workRelease(releaseId)
+    const manifest = {
+      format: 'work-offline@1',
+      project: release.document,
+      scene: workReleaseSceneView(releaseId),
+    }
+    const models = all("SELECT internal_id,public_id FROM work_release_resources WHERE release=? AND kind='asset' ORDER BY public_id", releaseId)
+      .map(row => ({ id: row.public_id, data: readFileSync(file(asset(row.internal_id))) }))
+    const readings = refreshReadings(await workReleaseTelemetry(releaseId, snapshot), Date.now(), true)
+    return createOfflinePackage({ releaseId, manifest, models, readings, collectedAt: new Date().toISOString(), includeViewer: false })
+  }
   return {
     check,source,publicCards,
     createWork,readWork,saveWork,publishWork,workRelease,revokeWorkRelease,previewWork,copyWork,
-    workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,
+    workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,createWorkOffline,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,
     auditLogs(limit=200){

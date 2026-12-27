@@ -495,6 +495,11 @@ export async function createApp(env = process.env) {
       api.get('/scene', async req => store.workReleaseSceneView(req.params.id))
       api.get('/models/:asset', async (req, res) => model(store.workReleaseAsset(req.params.id, req.params.asset), res))
       api.get('/telemetry', async req => store.workReleaseTelemetry(req.params.id, hub.snapshot))
+      api.post('/offline', restricted, async (req, res) => {
+        authorize(req, req.params.id)
+        const bytes = await store.createWorkOffline(req.params.id, hub.snapshot)
+        return res.header('Content-Disposition', 'attachment; filename="space-workshop-work-offline.zip"').type('application/zip').send(bytes)
+      })
     },
     { prefix: '/api/work-releases/:id' },
   )
