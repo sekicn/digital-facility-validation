@@ -141,7 +141,7 @@ function motionChanged() {
 function cycleQuality() {
   quality.value = quality.value === 'balanced' ? 'detail' : quality.value === 'detail' ? 'eco' : 'balanced'
 }
-watch([quality, reduceMotion, cruise], configureView)
+watch([quality, reduceMotion, cruise], configureView, { flush: 'sync' })
 watch(() => props.selected, stopCruise)
 const host = ref<HTMLElement>()
 const toolbar = ref<HTMLElement>()

@@ -245,6 +245,12 @@ export function createEngine(
     draw()
   }
   function applyCamera(state: Scene['defaultCamera']) {
+    // Flush pending OrbitControls rotation and pan before applying an exact pose.
+    if (controls.enableDamping) {
+      controls.enableDamping = false
+      controls.update()
+      controls.enableDamping = true
+    }
     controls.minDistance = 0
     controls.maxDistance = Infinity
     controls.target.fromArray(state.target)
