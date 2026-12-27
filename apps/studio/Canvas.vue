@@ -80,15 +80,16 @@ const callouts = computed(() => {
   const topGuard = (hostBox && toolbarBox && toolbarBox.top >= hostBox.top
     ? toolbarBox.bottom - hostBox.top + 26
     : 24) + gap * .48
-  const result: {node: Model; x:number; y:number}[] = []
+  const result: {node: Model; x:number; y:number; below:boolean}[] = []
   const candidates = props.nodes.filter(node =>
     pins.value.has(node.id) && node.kind !== 'group' &&
     (node.id === props.selected || node.kind === 'hotspot' || readings[node.id]?.quality !== 'unmapped')
   )
   for (const node of candidates.sort((a,b) => priority(a) - priority(b))) {
     const [x, y] = pins.value.get(node.id)!
-    if (y < topGuard || x < gap/2 || x > width-gap/2 || result.some(pin => Math.abs(pin.x-x) < gap && Math.abs(pin.y-y) < gap*.58)) continue
-    result.push({node,x,y})
+    const below = y < topGuard && (node.id === props.selected || ['critical', 'warning'].includes(readings[node.id]?.status ?? ''))
+    if ((y < topGuard && !below) || x < gap/2 || x > width-gap/2 || result.some(pin => Math.abs(pin.x-x) < gap && Math.abs(pin.y-y) < gap*.58)) continue
+    result.push({node,x,y,below})
     if (result.length === 5) break
   }
   return result
@@ -284,8 +285,8 @@ defineExpose({ focus, stopCruise, currentCamera, applyView: (state: Scene['defau
   >
     <div class="render" ref="host" @pointerdown="stopCruise" @wheel.passive="stopCruise" />
     <template v-if="presentation && !problem">
-      <button v-for="{node,x,y} of callouts" :key="node.id"
-        class="model-tag" :style="{left:x+'px',top:y+'px'}" :aria-pressed="selected===node.id"
+      <button v-for="{node,x,y,below} of callouts" :key="node.id"
+        class="model-tag" :class="{below}" :style="{left:x+'px',top:y+'px'}" :aria-pressed="selected===node.id"
         :data-status="readings?.[node.id]?.status" :data-quality="readings?.[node.id]?.quality"
         @click="stopCruise();emit('pick',node.id)">
         <span>{{node.name}}</span>
