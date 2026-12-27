@@ -83,6 +83,7 @@ test('P1-05 静态离线包无密钥、可查看且上游变化后不更新', { 
   }
   const page = await newPage()
   page.setDefaultTimeout(8000)
+  await page.setViewportSize({ width: 390, height: 844 })
   const liveRequests = []
   page.on('request', (request) => {
     if (/\/api\/|\/telemetry(?:$|\?)/.test(request.url())) liveRequests.push(request.url())
@@ -93,6 +94,18 @@ test('P1-05 静态离线包无密钥、可查看且上游变化后不更新', { 
   await page.locator('.dcim-connection').filter({ hasText: /离线.*非实时/ }).waitFor()
   assert.equal(await page.locator('[data-metric=live] strong').innerText(), '0')
   assert.equal(await page.locator('.quality').getAttribute('data-quality'), 'stale')
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 390)
+  assert.equal(await page.locator('canvas').count(), 1)
+  assert.equal(await page.locator('.dcim-events').count(), 1)
+  const search = page.getByRole('searchbox', { name: '搜索可见对象', exact: true })
+  await search.fill('离线储罐')
+  assert.equal(await page.locator('.dcim-object-list .node').count(), 1)
+  await search.press('Escape')
+  await page.screenshot({ path: 'evidence/pe16-offline-mobile-390.png' })
+  await page.setViewportSize({ width: 844, height: 390 })
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 844)
+  await page.locator('.reading').filter({ hasText: '24.1' }).waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
   await page.screenshot({ path: 'evidence/p1-offline-viewer.png' })
   const changed = await fetch(upstream.url + '/__test__/devices/A', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ temperature: 41.8 }) })
   assert.equal(changed.status, 200)

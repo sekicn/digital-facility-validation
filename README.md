@@ -11,6 +11,7 @@
 - [早期 DCIM 体验审查](docs/DCIM体验审查.md)
 - [P1 实际验收范围与证据](docs/P1验收报告.md)
 - [PE15 第三类通用医疗场景实测与简明教程](docs/PE15通用医疗场景验收.md)
+- [PE16 手机只读入口与桌面草稿保护实测](docs/PE16手机只读入口验收.md)
 
 ## 当前能力
 
@@ -92,6 +93,18 @@ npm start
 专项回归使用真实本机 HTTP fixture：循环泵 01/04 分别绑定 A/B 的 `/metrics/dischargePressure`（出口压力，MPa），补充字段为 `/metrics/flowRate`（瞬时流量，m³/h）；缓冲罐 01 绑定 C 的 `/metrics/tankLevel`（液位，%）。测试通过 PUT 改值并检查轮询、SSE、浮签和详情，也分别覆盖压力、流量、液位缺字段。所有数值和阈值仅用于明确标识的测试场景，不代表客户生产配置，Viewer 不含这些行业字段的硬编码值。
 
 新空间样板在同一发布版本上检查 1280×720、1440×900、1920×1080 和 3840×2160 布局，保留正常、告警和缺数据截图。4K 截图只证明布局，不构成目标 GPU 帧率证据。修复前独立复审见 `evidence/PE-independent-audit.md`，最新实测结果见 [PE 验收报告](docs/PE验收报告.md)。
+
+## PE16 手机只读与桌面搭建
+
+首次以不超过 950 px 的窄视口打开根搭建入口时，只显示“请用电脑搭建，手机请打开已发布的查看链接”，不加载 Editor 或请求管理 API。合法 `?view` 与 `?offline` 继续进入 Viewer，服务端鉴权不变。已进入的桌面 Editor 不随 resize 卸载，未保存草稿继续保留。
+
+```bash
+npm run typecheck
+npx vite build apps/studio
+CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" CHROME_HEADED=1 NODE_ENV=test node --test --test-concurrency=1 tests/mobile-entry.e2e.mjs tests/offline.test.mjs
+```
+
+实测覆盖无/错误令牌 403、手机真实读数与告警、390 离线查看、旋转缩放和桌面草稿恢复。截图写入 `evidence/pe16-*.png`，详见 [PE16 验收报告](docs/PE16手机只读入口验收.md)。
 
 ## PE15 第三类通用场景验收
 
