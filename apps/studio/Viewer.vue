@@ -9,6 +9,7 @@ import Canvas from './Canvas.vue'
 import Choice from './Choice.vue'
 import { distribution, isLiveMetric, metricFields, metricLayers, palette, type MetricGroup } from './metric-layer'
 import { createViewerQuery, formatViewerValue as format, viewerEventLabel as eventLabel, viewerStatusLabel as statusLabel } from './viewer-query'
+import { classicSelectionIntent } from '../../packages/scene-engine/intent'
 import { createStoryPlayback, storyDwellSeconds, type StoryPlaybackState } from './story-playback'
 import { buildInspectionQueue, inspectionIndex } from './inspection'
 import { createInspectionCsv, inspectionCsvFilename, scopeInspectionEvents } from './inspection-export'
@@ -365,10 +366,8 @@ function selectFromList(node: Model) {
   if (node.kind === 'group') {
     objectQuery.value = ''
     enterSpace(node.id)
-  } else if (layerKey.value) {
-    select(node.id, true)
-  } else if (visibleGroups.value.length && !objectQuery.value) {
-    reveal(node.id, true)
+  } else if (!layerKey.value && visibleGroups.value.length && !objectQuery.value) {
+    reveal(node.id)
   } else {
     select(node.id)
   }
@@ -379,7 +378,8 @@ function select(id: string, focus = false) {
   if (node.kind === 'group') return enterSpace(id)
   selected.value = id
   if (otherNodeIds.value.has(id)) showAllObjects.value = true
-  if (focus && !storyActive.value) canvas.value?.locate(id)
+  const intent = classicSelectionIntent({ gesture: focus ? 'double' : 'single', id, autoFocus: !storyActive.value })
+  if (intent.focus) canvas.value?.locate(intent.focus)
 }
 async function reveal(id: string, focus = false, keepScope = false) {
   const node = sceneObjects.value.find(node => node.id === id)

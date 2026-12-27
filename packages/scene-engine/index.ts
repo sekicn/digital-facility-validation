@@ -6,6 +6,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
 import { StaticKTX2Loader as KTX2Loader } from './ktx2'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { applyDistanceLod, selectDenseLabels, type LabelCandidate } from './performance'
+import { classicSelectionIntent, pointerGesture } from './intent'
 import type { Model, Scene } from '../scene-contract'
 
 export function transform(root: T.Object3D, n: Model) {
@@ -50,6 +51,7 @@ export function createEngine(
   options: {
     presentation?: boolean
     project?: (points: Map<string, [number, number]>) => void
+    autoFocus?: () => boolean
     context?: (state: 'lost' | 'restored') => void
   } = {},
 ) {
@@ -313,18 +315,33 @@ export function createEngine(
   renderer.domElement.addEventListener(
     'pointerup',
     (e) => {
-      if (
-        e.button === 0 &&
-        Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4 &&
-        controls.enabled
-      ) {
-        const id = hit(e,true)
-        if (id) pick(id, e.ctrlKey || e.metaKey || e.shiftKey)
-      }
+      const gesture = pointerGesture({
+        button: e.button,
+        distance: Math.hypot(e.clientX - down[0], e.clientY - down[1]),
+        enabled: controls.enabled,
+      })
+      const intent = classicSelectionIntent({
+        gesture,
+        id: gesture === 'single' ? hit(e,true) : '',
+        additive: e.ctrlKey || e.metaKey || e.shiftKey,
+      })
+      if (intent.select) pick(intent.select.id, intent.select.additive)
     },
     listenerOptions,
   )
-  renderer.domElement.addEventListener('dblclick', (e) => focus(hit(e)), listenerOptions)
+  renderer.domElement.addEventListener('dblclick', (e) => {
+    const gesture = pointerGesture({
+      button: e.button,
+      distance: Math.hypot(e.clientX - down[0], e.clientY - down[1]),
+      enabled: controls.enabled,
+    })
+    const intent = classicSelectionIntent({
+      gesture: gesture === 'single' ? 'double' : gesture,
+      id: gesture === 'single' ? hit(e) : '',
+      autoFocus: options.autoFocus?.() ?? true,
+    })
+    if (intent.focus) focus(intent.focus)
+  }, listenerOptions)
   renderer.domElement.addEventListener(
     'webglcontextlost',
     (event)=>{

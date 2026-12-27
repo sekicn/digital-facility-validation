@@ -274,6 +274,7 @@ onMounted(async () => {
       {
         presentation: props.presentation,
         project: props.presentation ? points => { pins.value = points } : undefined,
+        autoFocus: () => !props.storyActive,
         context: state => {
           if(state==='lost'){
             renderState.value='lost'
