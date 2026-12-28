@@ -17,7 +17,7 @@ async function shot(page, name) {
   await page.screenshot({ path: join(process.env.WORK_FLOW_EVIDENCE, name + '.png') })
 }
 
-async function setup(t) {
+async function setup(t, { aimAtSecondRack = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'work-flow-'))
   const owner = randomUUID()
   const upstream = await startTest()
@@ -56,6 +56,11 @@ async function setup(t) {
   const scene = await (await post('templates/room-space',{})).json()
   const workspace = await (await api.get(manage+'workspace?scene='+scene.sceneId)).json()
   const racks = scene.nodes.slice(4,6)
+  if (aimAtSecondRack) {
+    // A known world-space target gives an independent oracle for the centre ray.
+    const [x, y, z] = racks[1].position
+    scene.defaultCamera = { eye:[x + 2, y + 5, z + 12], target:[x, y + 1.25, z] }
+  }
   scene.bindings = racks.map((rack,i) => {
     rack.bindingId = randomUUID()
     return {
@@ -81,6 +86,90 @@ async function setup(t) {
   }
   return {dir, upstream, base, page, newPage, scene, racks, api, manage, legacy, post, opened, countStreams}
 }
+
+test('G2/A05 Chrome: pick through a resized viewport, occlude with a card, undo and reload', async t => {
+  const { page, racks, manage } = await setup(t, { aimAtSecondRack:true })
+  const button = name => page.getByRole('button', { name, exact:true })
+  const host = page.locator('.work-host')
+  const canvas = host.locator('[data-widget=room] canvas')
+  const metric = host.locator('[data-widget=metrics]')
+  const selected = () => host.getAttribute('data-selected')
+  const layout = () => host.locator('[data-widget]').evaluateAll(widgets => widgets.map(el => ({
+    id:el.dataset.widget, x:el.offsetLeft, y:el.offsetTop, width:el.offsetWidth, height:el.offsetHeight,
+    z:Number(el.style.zIndex),
+  })))
+  async function openEditor() {
+    await button('作品编排').click()
+    await host.locator('.load-complete').waitFor({ state:'attached' })
+    await metric.filter({ hasText:'24.1' }).waitFor()
+  }
+  await openEditor()
+  await host.locator('[data-widget=room] .work-caption').click()
+  for (const [name, value] of [['宽度',960], ['高度',544], ['X',960], ['Y',536]]) {
+    const input = page.locator('.work-numbers').getByRole('spinbutton', { name, exact:true })
+    await input.fill(String(value))
+    await input.press('Tab')
+  }
+  const saved = page.waitForResponse(r => r.url() === manage+'works' && r.request().method() === 'POST')
+  await button('保存').click()
+  const response = await saved
+  assert.equal(response.status(), 200)
+  const work = await response.json()
+  const room = work.document.page.widgets.find(w => w.id === 'room')
+  assert.deepEqual(room.frame, { anchor:'topLeft', x:960, y:536, width:960, height:544, z:0 })
+  const before = await layout()
+  const box = await canvas.boundingBox()
+  const board = await host.locator('.work-board').boundingBox()
+  assert.ok(Math.abs(box.width - board.width / 2) < 1)
+  assert.ok(Math.abs(box.height - board.height * 544 / 1080) < 1)
+  assert.ok(Math.abs(box.x + box.width - board.x - board.width) < 1)
+  assert.ok(Math.abs(box.y + box.height - board.y - board.height) < 1)
+
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  const hits = await canvas.evaluateHandle(el => {
+    const events = []
+    for (const type of ['pointerdown','pointerup']) el.addEventListener(type, () => events.push(type))
+    return events
+  })
+  assert.equal(await selected(), racks[0].id)
+  await page.mouse.click(x, y)
+  assert.equal(await selected(), racks[1].id)
+  assert.deepEqual(await hits.jsonValue(), ['pointerdown','pointerup'])
+  await shot(page, 'A05-pick')
+
+  // Put the first device row directly over the previously verified second rack.
+  const row = await metric.getByRole('button').filter({ hasText:racks[0].name }).boundingBox()
+  const grip = await metric.locator('.work-caption').boundingBox()
+  const startX = grip.x + grip.width / 2
+  const startY = grip.y + grip.height / 2
+  await page.mouse.move(startX, startY)
+  await page.mouse.down()
+  await page.mouse.move(startX + x - row.x - row.width / 2, startY + y - row.y - row.height / 2, { steps:6 })
+  await page.mouse.up()
+  const moved = (await layout()).find(widget => widget.id === 'metrics')
+  assert.ok(moved.x >= 960 && moved.y >= 536)
+  assert.equal(await selected(), racks[1].id)
+  await page.mouse.click(x, y)
+  assert.equal(await selected(), racks[0].id)
+  assert.deepEqual(await hits.jsonValue(), ['pointerdown','pointerup'])
+  await shot(page, 'A05-card')
+
+  await button('撤销').click()
+  assert.deepEqual(await layout(), before)
+  await page.locator('.save-state').filter({ hasText:'已保存' }).waitFor()
+  await page.mouse.click(x, y)
+  assert.equal(await selected(), racks[1].id)
+  assert.deepEqual(await hits.jsonValue(), ['pointerdown','pointerup','pointerdown','pointerup'])
+  await shot(page, 'A05-undo')
+  await page.reload()
+  await openEditor()
+  assert.deepEqual(await layout(), before)
+  assert.deepEqual(await (await page.request.get(manage+'works/'+work.id)).json(), work)
+  await shot(page, 'A05-reload')
+  t.diagnostic(`A05 (${x}, ${y}): ${racks[1].name} → ${racks[0].name} → ${racks[1].name}. Card moved to ${moved.x},${moved.y}. Saved layout restored.`)
+  await page.context().close()
+})
 
 test('G2/T07c Chrome: author, publish two audiences, restore and recover drafts', {timeout:240000}, async t => {
   const {dir, upstream, base, page, newPage, scene, racks, api, manage, legacy, post, opened, countStreams} = await setup(t)

@@ -629,6 +629,11 @@ export function openStore(dir, endpoint) {
     if (!row) fail(404, '找不到此作品的发布草稿快照')
     return saveWork(workId, revision, { ...JSON.parse(row.document), revision }, owner)
   }
+  // Check idle streams without loading and parsing the published document on each tick.
+  const activeWorkRelease = db.prepare('SELECT 1 FROM work_releases WHERE id=? AND revoked=0 AND expires>?')
+  function isWorkReleaseActive(id) {
+    return !!activeWorkRelease.get(id, Date.now())
+  }
   function workRelease(id) {
     const row = get('SELECT document,digest,expires FROM work_releases WHERE id=? AND revoked=0 AND expires>?', id, Date.now())
     if (!row) fail(403, '作品发布不存在、已过期或已撤销')
@@ -887,7 +892,7 @@ export function openStore(dir, endpoint) {
   }
   return {
     check,source,publicCards,
-    createWork,listWorks,readWork,saveWork,publishWork,workHistory,restoreWork,workRelease,revokeWorkRelease,previewWork,copyWork,
+    createWork,listWorks,readWork,saveWork,publishWork,workHistory,restoreWork,workRelease,isWorkReleaseActive,revokeWorkRelease,previewWork,copyWork,
     workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,workReleaseTelemetryScene,workReleaseEvent,createWorkOffline,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,

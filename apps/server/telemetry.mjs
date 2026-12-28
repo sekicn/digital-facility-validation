@@ -221,7 +221,7 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
     lastSuccess = null
     if (refresh) void poll()
   }
-  function open(res, release, scene, until) {
+  function open(res, release, scene, until, isActive) {
     const bindings = new Map(scene.bindings.map((b) => [b.id, b]))
     const parents=new Map(scene.nodes.map(n=>[n.id,n]))
     const previous = {},
@@ -239,6 +239,11 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
     }
     function push() {
       if (until <= Date.now() || res.writableLength > 131072) return close()
+      try {
+        if (isActive && !isActive(release)) return close()
+      } catch {
+        return close()
+      }
       const changes = {}
       // Never share authorization across connections or ticks, including denials.
       const sources = new Map()

@@ -221,7 +221,9 @@ export async function createApp(env = process.env) {
       })
       api.delete('/work-releases/:id',async req=>{
        authorize(req,'owner')
-       return store.revokeWorkRelease(req.params.id,req.session.subject)
+       const result=store.revokeWorkRelease(req.params.id,req.session.subject)
+       hub.close(req.params.id)
+       return result
       })
       api.post('/templates/:key',restricted,async req=>{
        const doc=await createTemplate(req.params.key,store)
@@ -448,7 +450,7 @@ export async function createApp(env = process.env) {
      return false
     }
    }
-   hub.open(res.raw,id,scene,until)
+   hub.open(res.raw,id,scene,until,store.isWorkReleaseActive)
   }
   function active(id) {
     const release = store.release(id)
