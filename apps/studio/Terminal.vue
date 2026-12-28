@@ -9,6 +9,7 @@ const prefix = 'terminals/' + encodeURIComponent(props.id) + '/'
 const titles = {
   checking: '正在验证终端授权', pair: '配对受管终端', offline: '连接中断，正在重连',
   expired: '终端授权已到期', revoked: '终端已撤销', invalid: '终端地址无效',
+  replaced: '此终端已在其他页面打开',
 }
 const state = ref<keyof typeof titles | 'ready'>('checking')
 const code = ref('')
@@ -28,7 +29,7 @@ function cancel() {
   clearTimeout(next)
 }
 
-function stop(reason: 'revoked' | 'expired' | 'invalid') {
+function stop(reason: 'revoked' | 'expired' | 'invalid' | 'replaced') {
   cancel()
   clearTimeout(deadline)
   state.value = reason
@@ -142,7 +143,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Viewer v-if="state==='ready'" :id="id" work terminal @disconnect="interrupted" @revoked="revoked"/>
+  <Viewer v-if="state==='ready'" :id="id" work terminal @disconnect="interrupted" @revoked="revoked" @replaced="stop('replaced')"/>
   <div v-else class="welcome dcim-gate terminal-gate">
     <form @submit.prevent="pair">
       <small><ShieldOff v-if="state==='revoked' || state==='expired'"/><Monitor v-else/>空间工坊 · 受管终端</small>

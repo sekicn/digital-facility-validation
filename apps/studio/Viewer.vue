@@ -47,7 +47,7 @@ const props = defineProps<{
   layout?: ProjectPage; editing?: boolean; widgetId?: string
   bindings?: Record<string,string>; initialSelection?: string
 }>()
-const emit = defineEmits<{ choose: [id:string]; moveWidget: [id:string,frame:Frame]; revoked: []; disconnect: [] }>()
+const emit = defineEmits<{ choose: [id:string]; moveWidget: [id:string,frame:Frame]; revoked: []; replaced: []; disconnect: [] }>()
 const prefix = (props.terminal ? 'terminals/' : props.work ? 'work-releases/' : props.preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(props.id) + '/'
 const doc = ref<Manifest & { workRules?: ProjectPage['rules']; workPage?: ProjectPage }>()
 const layoutPage = computed(() => props.layout ?? doc.value?.workPage)
@@ -101,7 +101,10 @@ const runtime = createViewerRuntime({
   fetch: url => fetch(url),
   stream: url => {
     const stream = new EventSource(url)
-    if (props.terminal) stream.addEventListener('terminal-revoked', () => emit('revoked'))
+    if (props.terminal) {
+      stream.addEventListener('terminal-revoked', () => emit('revoked'))
+      stream.addEventListener('terminal-replaced', () => emit('replaced'))
+    }
     return stream
   },
   onDisconnect: props.terminal ? () => emit('disconnect') : undefined,

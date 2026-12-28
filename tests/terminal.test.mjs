@@ -93,12 +93,21 @@ test('B07 terminal is confined to the published audience, even with cookies forw
 })
 
 test('B07 short session expiry closes silent SSE, registration recovers only within local authorization', async t => {
-  const {dir,base,issue,request} = await terminalFixture(t)
+  const {dir,base,issue,request,streams} = await terminalFixture(t)
   const {id,code} = await issue()
   const path = 'terminals/'+id
   const paired = await request('POST',path+'/pair','',{code})
+  // Keep the original browser connected while a fresh session takes over.
+  const original = await request('POST',path+'/session',paired.cookie)
+  const first = await fetch(base+'/api/'+path+'/stream',{headers:{cookie:original.cookie},signal:AbortSignal.timeout(3000)})
+  const [previous] = streams
+  assert.equal(previous.writableEnded,false)
   const session = await request('POST',path+'/session',paired.cookie)
   const stream = await fetch(base+'/api/'+path+'/stream',{headers:{cookie:session.cookie},signal:AbortSignal.timeout(9000)})
+  assert.match(await first.text(),/event: terminal-replaced/)
+  assert.equal(previous.writableEnded,true)
+  assert.equal(streams.has(previous),false)
+  assert.equal(streams.size,1)
   assert.match(await stream.text(),/event: snapshot/)
   assert.ok(Date.now() >= session.body.sessionUntil)
   await request('GET',path+'/scene',session.cookie,undefined,403)

@@ -230,13 +230,15 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
       last = Date.now()
     const client = { release, close }
     const disconnect=onOpen?.(scene)
-    function close(revoked) {
+    function close(reason) {
       if (!clients.delete(client)) return
       clearInterval(tick)
-      if (revoked === true) res.end('event: terminal-revoked\ndata: {}\n\n')
-      else res.end()
       disconnect?.()
       if (!clients.size) clearTimeout(timer)
+      if (res.destroyed || res.writableEnded) return
+      if (reason === 'revoked' || reason === 'replaced') {
+        res.end('event: terminal-' + reason + '\ndata: {}\n\n')
+      } else res.end()
     }
     function push() {
       if (until <= Date.now() || res.writableLength > 131072) return close()
@@ -271,7 +273,7 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
     }
     const tick = setInterval(push, 250)
     clients.add(client)
-    res.on('close', close)
+    res.once('close', close)
     push()
     if (scene.bindings.length) poll()
   }
@@ -288,8 +290,8 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
      }
     },
     open,
-    close(id, revoked) {
-      for (const c of clients) if (!id || id === c.release) c.close(revoked)
+    close(id, reason) {
+      for (const c of clients) if (!id || id === c.release) c.close(reason)
     },
   }
 }
@@ -446,8 +448,8 @@ export function createScheduler({store,testUrl,testKey,testPeriod,policy,box,aud
  })
  return {
   open:streams.open,canRead,
-  close(id, revoked){
-   streams.close(id, revoked)
+  close(id, reason){
+   streams.close(id, reason)
    if(!id){
     closed=true
     for(const record of tasks.values())record.adapter?.close()

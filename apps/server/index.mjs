@@ -153,7 +153,7 @@ export async function createApp(env = process.env) {
     return { ...terminal, session }
   }
   function disconnectTerminal(id) {
-    hub.close('terminal:'+id, true)
+    hub.close('terminal:'+id, 'revoked')
     for(const [key,session] of terminalSessions) {
       if(session.id===id) terminalSessions.delete(key)
     }
@@ -631,7 +631,10 @@ export async function createApp(env = process.env) {
     api.get('/models/:asset',async(req,res)=>model(store.workReleaseAsset(req.terminal.release,req.params.asset),res))
     api.get('/stream',async(req,res)=>{
       const {id,release,authorizedUntil,expires,session}=req.terminal
-      return workSse(res,release,Math.min(expires,authorizedUntil),'terminal:'+id,
+      const streamId = 'terminal:' + id
+      // A previous browser can still have an open socket when its replacement arrives.
+      hub.close(streamId, 'replaced')
+      return workSse(res,release,Math.min(expires,authorizedUntil),streamId,
         () => session.until > Date.now() && store.isTerminalActive(id))
     })
   },{prefix:'/api/terminals/:id'})
