@@ -357,7 +357,7 @@ test('AC-02/04 现有 001–005 数据库增量升级并保留资产与场景', 
     assert.equal(store.list()[0].asset_root_id, asset)
     assert.equal(store.list()[0].version, 1)
     assert.equal(store.scenes()[0].deleted, false)
-    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 8)
+    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 13)
   } finally {
     migrated.close()
     store.close()

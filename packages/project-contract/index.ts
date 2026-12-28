@@ -262,6 +262,13 @@ export function parseProjectDocument(input: unknown): ProjectDocument {
   return validateProject(input).document
 }
 
+// Validate dormant references against authoring access without publishing them.
+export function checkProjectResources(document: ProjectDocument, access: ProjectAccess) {
+  compileProject({ ...document, page: {
+    ...document.page, suspended: undefined, rules: document.page.rules.map(rule => ({ ...rule, disabled: false })),
+  } }, access)
+}
+
 export function compileProject(input: unknown, access?: ProjectAccess): ProjectPublicManifest {
   const { document } = validateProject(input)
   const scenes = access?.scenes ?? {}

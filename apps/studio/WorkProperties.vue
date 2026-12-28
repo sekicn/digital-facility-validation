@@ -14,6 +14,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   patch: [value: Partial<ProjectWidget>]
   toggle: [index: number]
+  recipe: [kind: 'select' | 'open' | 'focus']
+  remove: []
   try: []
 }>()
 const anchorNames = { topLeft: '左上', topRight: '右上', bottomLeft: '左下', bottomRight: '右下', center: '中心' }
@@ -74,6 +76,17 @@ const events: Record<string, string> = { tap: '单击', doubleTap: '双击', act
 const actions = { select: '选择', open: '打开详情', focus: '定位' }
 const rules = computed(() => props.page.rules.map((rule, index) => ({ ...rule, index }))
   .filter(rule => rule.on.startsWith(props.widget.id + '.')))
+const recipes = computed(() => [
+  { value:'select', label:'选择设备' },
+  { value:'focus', label:'选择并定位模型' },
+  { value:'open', label:'选择并打开详情', disabled:!props.page.widgets.some(w=>w.type==='detailDialog@1') },
+] as const)
+const recipe = computed(() => {
+  if (rules.value.length !== 1) return
+  const steps = rules.value[0].do
+  if (steps.length > 2 || steps[0].action !== 'select' || steps.some(s=>s.device !== 'event.device')) return
+  return steps.at(-1)?.action
+})
 </script>
 <template>
   <div class="work-panel work-properties">
@@ -119,12 +132,17 @@ const rules = computed(() => props.page.rules.map((rule, index) => ({ ...rule, i
     </div>
     <div class="work-group">
       <h3>交互</h3>
+      <template v-if="widget.type==='metric@1' || widget.type==='attention@1'">
+        <Choice label="单击联动配方" :options="recipes" :model-value="recipe" @update:model-value="emit('recipe',$event)"/>
+        <small>替换本组件单击规则，可撤销</small>
+      </template>
       <label v-for="rule in rules" :key="rule.index" class="row">
         <input type="checkbox" :checked="!rule.disabled" @change="emit('toggle',rule.index)" />
         {{ events[rule.on.split('.')[1]] }} · {{ rule.do.map(step=>actions[step.action]).join('、') }}
       </label>
       <small v-if="!rules.length">跟随数据范围更新</small>
       <button class="outline" @click="emit('try')">试一下</button>
+      <button v-if="!widget.sceneRef" @click="emit('remove')">移除组件</button>
     </div>
   </div>
 </template>

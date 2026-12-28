@@ -413,11 +413,27 @@ const axes = ['X', 'Y', 'Z']
 const icons = { translate: Move, rotate: Rotate3D, scale: Scaling, select: MousePointer2 }
 const canvas = ref<InstanceType<typeof Canvas>>()
 const composing = ref(false)
+const portal = ref<HTMLDialogElement>()
+const portalWorks = ref<{id:string;sceneRef:string;page:string;revision:number}[]>([])
+const initialWork = ref<string>()
+async function openPortal() {
+  portalWorks.value = await api('manage/works')
+  portal.value?.showModal()
+}
+async function openWork(id: string, sceneId: string) {
+  portal.value?.close()
+  if (dirty.value) await save()
+  if (dirty.value) throw Error('请先保存场景')
+  if (sceneId !== doc.value?.sceneId) await load(true, sceneId)
+  if (sceneId !== doc.value?.sceneId) throw Error('作品场景不可用')
+  await compose(id)
+}
 let sceneCamera: Scene['defaultCamera'] | undefined
-async function compose() {
+async function compose(id?: string) {
   if (dirty.value) await save()
   if (dirty.value) throw Error('请先保存场景，再编排作品')
   sceneCamera = canvas.value?.currentCamera()
+  initialWork.value = id
   composing.value = true
 }
 async function backToScene() {
@@ -1092,7 +1108,7 @@ onBeforeUnmount(() => {
     </form>
     <p v-else>正在检查工作区…</p>
   </div>
-  <WorkEditor v-else-if="composing" :scene="doc" :selected="selected" :owner="isOwner" @exit="backToScene" />
+  <WorkEditor v-else-if="composing" :scene="doc" :selected="selected" :owner="isOwner" :actor="actor" :initial-work="initialWork" @exit="backToScene" />
   <template v-else>
     <header>
       <strong><Boxes />空间工坊</strong><i />
@@ -1107,6 +1123,7 @@ onBeforeUnmount(() => {
       <span class="workspace-role" :title="actor">{{ isOwner ? 'OWNER' : 'EDITOR' }}</span>
       <span class="grow" />
       <button v-if="!preview" class="outline" :disabled="busy" @click="action(compose)"><LayoutGrid/>作品编排</button>
+      <button v-if="!preview" class="icon" aria-label="作品门户" title="作品门户" :disabled="busy" @click="action(openPortal)"><ChevronDown/></button>
       <template v-if="!preview"
         ><button title="撤销 Ctrl Z" :disabled="!history.length" @click="undo()"><Undo2 /></button
         ><button title="重做 Ctrl Y" :disabled="!future.length" @click="undo(true)"><Redo2 /></button
@@ -1216,6 +1233,17 @@ onBeforeUnmount(() => {
       </form>
     </dialog>
     <AssetDiff ref="assetDiff" @migrate="applyMigration" />
+    <dialog ref="portal" class="app-dialog" aria-label="作品门户">
+      <h2>作品门户</h2>
+      <button v-for="work in portalWorks" :key="work.id" class="outline"
+        @click="action(()=>openWork(work.id,work.sceneRef))">
+        {{ scenes.find(s=>s.id===work.sceneRef)?.name }} · {{ work.page }} · {{ work.id.slice(0,8) }} · r{{ work.revision }}
+      </button>
+      <div class="dialog-actions">
+        <button @click="portal?.close()">取消</button>
+        <button class="primary" @click="action(()=>openWork('',doc!.sceneId))">在当前场景新建作品</button>
+      </div>
+    </dialog>
     <dialog ref="projects" class="app-dialog project-dialog" aria-labelledby="projects-title"><h2 id="projects-title">场景管理</h2>
       <div class="row"><button @click="action(()=>newScene())"><Plus/>新场景</button><button @click="action(()=>newScene(doc!.sceneId))"><Copy/>复制当前</button></div>
       <div v-for="s in scenes" :key="s.id" class="row">

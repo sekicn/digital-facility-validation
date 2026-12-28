@@ -55,6 +55,10 @@
 .work-properties .outline { justify-content: center; }
 .work-numbers { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .work-warning { padding: 8px 16px; color: var(--warning); background: #372c21; }
+.work-history { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.work-header ~ .work-compare { width: min(900px,94vw); }
+.work-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; }
+.work-columns pre { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); line-height: 1.7; }
 .work-header ~ .confirm-dialog { width: min(560px,90vw); }
 .work-header ~ .confirm-dialog p { white-space: pre-line; font-variant-numeric: tabular-nums; }
 .work-center {

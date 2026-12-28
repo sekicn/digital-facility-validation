@@ -9,7 +9,7 @@ import {ancestors} from '../../packages/scene-engine/tree.ts'
 import Ajv from 'ajv'
 import { schema, initialScene, migrateScene } from '../../packages/scene-contract/index.ts'
 import { viewerScene } from '../../packages/scene-contract/visibility.ts'
-import { compileProject, parseProjectDocument } from '../../packages/project-contract/index.ts'
+import { checkProjectResources, compileProject, parseProjectDocument } from '../../packages/project-contract/index.ts'
 import { refreshReadings } from '../studio/readings.ts'
 import { createOfflinePackage } from './offline.mjs'
 
@@ -51,8 +51,9 @@ export function openStore(dir, endpoint) {
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000')
   const version = db.prepare('PRAGMA user_version').get().user_version
-  if(version>12)throw Error('数据库版本不兼容，请升级平台')
-  for(let i=version+1;i<=12;i++){
+  const schemaVersion = 13
+  if(version>schemaVersion)throw Error('数据库版本不兼容，请升级平台')
+  for(let i=version+1;i<=schemaVersion;i++){
    db.exec(readFileSync(new URL('./migrations/'+String(i).padStart(3,'0')+'.sql',import.meta.url),'utf8'))
   }
   const get = (sql, ...params) => db.prepare(sql).get(...params)
@@ -496,10 +497,7 @@ export function openStore(dir, endpoint) {
         resources.devices = Object.fromEntries(viewerScene(draft(scene)).bindings.map(binding =>
           [binding.deviceInstanceId, binding.deviceInstanceId]))
       }
-      // Check dormant references too, without projecting them to readers.
-      compileProject({ ...document, page: {
-        ...document.page, suspended: undefined, rules: document.page.rules.map(rule => ({ ...rule, disabled: false })),
-      } }, resources)
+      checkProjectResources(document, resources)
       return document
     } catch (error) {
       if (error.publicCode) throw error
@@ -517,7 +515,8 @@ export function openStore(dir, endpoint) {
   function listWorks(scene, owner) {
     return all('SELECT id,document FROM works WHERE owner=? ORDER BY updated DESC', owner).flatMap(row => {
       const { page, revision } = JSON.parse(row.document)
-      return page.widgets.some(widget => widget.sceneRef === scene) ? [{ id: row.id, page: page.id, revision }] : []
+      const sceneRef = page.widgets.find(widget => widget.sceneRef)?.sceneRef
+      return sceneRef && (!scene || sceneRef === scene) ? [{ id: row.id, page: page.id, sceneRef, revision }] : []
     })
   }
   function readWork(id, owner) {
@@ -593,6 +592,9 @@ export function openStore(dir, endpoint) {
       if (!row) fail(404, '作品不存在')
       if (row.revision !== expected) fail(409, '作品版本已变化，请重新读取')
       const document = validWorkDocument(JSON.parse(row.document))
+      if (document.page.template && (!access.fields || !Object.keys(access.fields).length ||
+          Object.keys(access.devices).some(device => !Object.hasOwn(access.fields, device))))
+        fail(400, '请为每台受众设备授权有效字段')
       let publicDocument
       try {
         publicDocument = compileProject(document, access)
@@ -602,13 +604,30 @@ export function openStore(dir, endpoint) {
       run('INSERT INTO work_releases(id,work,owner,revision,document,digest,expires,revoked,created) VALUES (?,?,?,?,?,?,?,0,?)',
         id, workId, owner, expected, JSON.stringify(publicDocument), digest, expires, Date.now())
       createWorkRuntime(id, document, access)
+      const aliases = Object.fromEntries(Object.keys(access.devices).map(ref => [ref, device(ref)?.displayAlias]))
+      run('INSERT INTO work_release_drafts(release,document,aliases) VALUES (?,?,?)',
+        id, row.document, JSON.stringify(aliases))
+      const number = get('SELECT count(*) AS n FROM work_releases WHERE work=?', workId).n
       if (access.offline) run('INSERT INTO work_release_offline(release,allowed) VALUES (?,1)', id)
       db.exec('COMMIT')
-      return { id, revision: expected, document: publicDocument }
+      return { id, number, revision: expected, document: publicDocument }
     } catch (error) {
       db.exec('ROLLBACK')
       throw error
     }
+  }
+  function workHistory(workId, owner) {
+    readWork(workId, owner)
+    return all(`SELECT r.id,r.revision,r.expires,r.revoked,d.release IS NOT NULL AS restorable
+      FROM work_releases r LEFT JOIN work_release_drafts d ON d.release=r.id
+      WHERE r.work=? AND r.owner=? ORDER BY r.rowid`, workId, owner)
+      .map((row, index) => ({ ...row, number: index + 1 })).reverse()
+  }
+  function restoreWork(workId, owner, releaseId, revision) {
+    const row = get(`SELECT d.document FROM work_release_drafts d JOIN work_releases r ON r.id=d.release
+      WHERE r.work=? AND r.owner=? AND r.id=?`, workId, owner, releaseId)
+    if (!row) fail(404, '找不到此作品的发布草稿快照')
+    return saveWork(workId, revision, { ...JSON.parse(row.document), revision }, owner)
   }
   function workRelease(id) {
     const row = get('SELECT document,digest,expires FROM work_releases WHERE id=? AND revoked=0 AND expires>?', id, Date.now())
@@ -722,6 +741,7 @@ export function openStore(dir, endpoint) {
     const assets = runtimeRows(releaseId, 'asset')
     const fields = runtimeRows(releaseId, 'field')
     const assetRefs = Object.fromEntries(assets.map(row => [row.internal_id, row.public_id]))
+    const aliases = JSON.parse(get('SELECT aliases FROM work_release_drafts WHERE release=?', releaseId)?.aliases ?? '{}')
     const cards = {}
     const publicScenes = []
     for (const sceneRow of scenes) {
@@ -751,7 +771,7 @@ export function openStore(dir, endpoint) {
         const main = granted.find(field => field.internal_id === 'value')
         cards[device.public_id] = {
           title: card?.title ?? device.public_id,
-          displayAlias: card?.displayAlias ?? device.public_id,
+          displayAlias: aliases[device.internal_id] ?? card?.displayAlias ?? device.public_id,
           label: main ? card?.label ?? '' : '',
           unit: main ? card?.unit ?? '' : '',
           precision: main ? card?.precision : undefined,
@@ -867,7 +887,7 @@ export function openStore(dir, endpoint) {
   }
   return {
     check,source,publicCards,
-    createWork,listWorks,readWork,saveWork,publishWork,workRelease,revokeWorkRelease,previewWork,copyWork,
+    createWork,listWorks,readWork,saveWork,publishWork,workHistory,restoreWork,workRelease,revokeWorkRelease,previewWork,copyWork,
     workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,workReleaseTelemetryScene,workReleaseEvent,createWorkOffline,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,

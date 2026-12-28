@@ -201,8 +201,18 @@ export async function createApp(env = process.env) {
       api.put('/works/:id',async req=>store.saveWork(req.params.id,req.body?.revision,req.body?.document,req.session.subject))
       api.post('/works/:id/previews',async req=>store.previewWork(req.params.id,req.session.subject,req.body?.revision))
       api.post('/works/:id/copies',async req=>store.copyWork(req.params.id,req.session.subject,req.body?.revision))
+      api.get('/works/:id/releases',async req=>{
+       authorize(req,'owner')
+       return store.workHistory(req.params.id,req.session.subject)
+      })
+      api.post('/works/:id/releases/:release/restore',async req=>{
+       authorize(req,'owner')
+       return store.restoreWork(req.params.id,req.session.subject,req.params.release,req.body?.revision)
+      })
       api.post('/works/:id/releases',restricted,async req=>{
        authorize(req,'owner')
+       if(Object.keys(req.body ?? {}).some(key=>!['revision','days','audience'].includes(key)))
+        fail(400,'仅可发布已保存的作品版本')
        const days=req.body?.days??1
        if(!Number.isInteger(days)||days<1||days>30)fail(400,'有效期为 1–30 天')
        const token=random()
