@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import Ajv from 'ajv'
 import { initialScene, schema } from '../packages/scene-contract/index.ts'
-import { createStoryPlayback, storyDwellSeconds } from '../apps/studio/story-playback.ts'
+import { createStoryPlayback, createTerminalPlayback, storyDwellSeconds } from '../apps/studio/story-playback.ts'
 
 function fakeClock() {
   let current = 0
@@ -51,6 +51,59 @@ function player(clock) {
   })
   return { playback, stations, states }
 }
+
+test('G3-2 terminal dwell starts on arrival and wraps independently of classic playback', () => {
+  const clock = fakeClock()
+  const visits = []
+  let arrive
+  const playback = createTerminalPlayback(clock.driver, [{ dwellSeconds: 2 }, { dwellSeconds: 5 }], (index, done) => {
+    visits.push(index)
+    arrive = done
+  })
+  playback.start()
+  clock.advanceBy(800)
+  arrive()
+  clock.advanceBy(1999)
+  assert.deepEqual(visits, [0])
+  clock.advanceBy(1)
+  arrive()
+  clock.advanceBy(5000)
+  assert.deepEqual(visits, [0, 1, 0])
+  playback.interact(true)
+  arrive()
+  clock.advanceBy(30000)
+  assert.deepEqual(clock.pending(), [])
+  assert.deepEqual(visits, [0, 1, 0])
+  playback.interact(false)
+  clock.advanceBy(9000)
+  playback.interact(false)
+  clock.advanceBy(9999)
+  assert.equal(visits.length, 3)
+  clock.advanceBy(1)
+  assert.deepEqual(visits, [0, 1, 0, 0])
+  arrive()
+  assert.equal(clock.pending().length, 1)
+  playback.dispose()
+  assert.deepEqual(clock.pending(), [])
+  clock.advanceBy(60000)
+  assert.equal(visits.length, 4)
+})
+
+test('G3-2 no repeating timer for one remaining station and no restart after disposal', () => {
+  const clock = fakeClock()
+  let visits = 0
+  const playback = createTerminalPlayback(clock.driver, [{}], (_, done) => {
+    visits++
+    done()
+  })
+  playback.start()
+  assert.deepEqual(clock.pending(), [])
+  playback.interact(false)
+  playback.dispose()
+  clock.advanceBy(20000)
+  assert.equal(visits, 1)
+  assert.deepEqual(clock.pending(), [])
+})
 
 test('Scene v1 老书签保持兼容，讲解与停留字段进入同一 Schema', () => {
   const validate = new Ajv({ strict: true }).compile(schema)

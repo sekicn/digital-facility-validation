@@ -1,4 +1,5 @@
 export const DEFAULT_STORY_DWELL_SECONDS = 5
+export const TERMINAL_IDLE_SECONDS = 10
 
 export interface StoryStation {
   dwellSeconds?: number | null
@@ -21,6 +22,48 @@ interface StoryClockDriver {
 interface StoryPlaybackCallbacks {
   onStation: (index: number) => void
   onState: (state: StoryPlaybackState) => void
+}
+
+// Terminal dwell starts on arrival. An interrupted move must never advance the next station.
+export function createTerminalPlayback(
+  driver: Pick<StoryClockDriver, 'setTimeout' | 'clearTimeout'>,
+  stations: readonly StoryStation[],
+  move: (index: number, arrived: () => void) => void,
+) {
+  let index = 0
+  let timer: unknown
+  let generation = 0
+  let disposed = false
+
+  function cancel() {
+    generation++
+    if (timer !== undefined) driver.clearTimeout(timer)
+    timer = undefined
+  }
+  function play() {
+    if (disposed || !stations.length) return
+    cancel()
+    const current = generation
+    move(index, () => {
+      if (current !== generation || stations.length === 1) return
+      timer = driver.setTimeout(() => {
+        index = (index + 1) % stations.length
+        play()
+      }, storyDwellSeconds(stations[index]) * 1000)
+    })
+  }
+  return {
+    start: play,
+    interact(held: boolean) {
+      if (disposed || !stations.length) return
+      cancel()
+      if (!held) timer = driver.setTimeout(play, TERMINAL_IDLE_SECONDS * 1000)
+    },
+    dispose() {
+      disposed = true
+      cancel()
+    },
+  }
 }
 
 export function storyDwellSeconds(station: StoryStation) {

@@ -7,7 +7,7 @@ import { createApp } from '../apps/server/index.mjs'
 import { startTest } from '../apps/test-api/index.mjs'
 import { newWork } from '../apps/studio/work-layout.ts'
 
-export async function terminalFixture(t) {
+export async function terminalFixture(t, { secondTitle = '私有机柜' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'managed-terminal-'))
   const upstream = await startTest()
   const key = randomUUID()
@@ -52,7 +52,7 @@ export async function terminalFixture(t) {
     return {
       id:node.bindingId, deviceInstanceId:randomUUID(), externalDeviceId:i?'B':'A', sourceVersion:workspace.source,
       itemsPath:'/items', deviceIdPath:'/id', sourceTimestampPath:'/time', fieldPath:'/metrics/temperature',
-      title:i?'私有机柜':'机柜 A · 本机测试源', label:'进风温度', unit:'°C', valueType:'number',
+      title:i?secondTitle:'机柜 A · 本机测试源', label:'进风温度', unit:'°C', valueType:'number',
       precision:1, maxAgeSeconds:300, threshold:26,
       fields:[{label:'私有字段',fieldPath:'/metrics/flowRate',unit:'m³/h',valueType:'number',precision:1}],
     }

@@ -424,7 +424,11 @@ function locate(id: string) {
   stopCruise()
   engine?.focus(id)
 }
-defineExpose({ focus, locate, standardView, stopCruise, currentCamera, applyView: (state: Scene['defaultCamera']) => engine?.applyCamera(state) })
+defineExpose({
+  assetState, focus, locate, standardView, stopCruise, currentCamera,
+  fit: () => engine?.fit(),
+  applyView: (state: Scene['defaultCamera']) => engine?.applyCamera(state),
+})
 </script>
 <template>
   <section

@@ -597,7 +597,9 @@ export function openStore(dir, endpoint) {
         fail(400, '请为每台受众设备授权有效字段')
       let publicDocument
       try {
-        publicDocument = compileProject(document, access)
+        const viewport = document.page.widgets.find(widget => widget.sceneRef)
+        const bookmarks = document.page.terminalLoop?.enabled ? draft(viewport.sceneRef).cameraBookmarks : undefined
+        publicDocument = compileProject(document, access, bookmarks)
       } catch (error) {
         fail(400, '受众清单无效：' + error.message)
       }

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { labels, type Readings, type Reading } from '../../packages/data-contract'
-import type { Manifest, Model, Scene } from '../../packages/scene-contract'
+import type { Model, Scene } from '../../packages/scene-contract'
 import { api } from './api'
 import './display.css'
 import { createViewerRuntime } from './viewer-runtime'
-import { workReleaseAdapter } from './work-release'
+import { workReleaseAdapter, type WorkManifest } from './work-release'
 import Canvas from './Canvas.vue'
 import WorkStage from './WorkStage.vue'
 import type { ProjectPage, Frame } from '../../packages/project-contract'
@@ -49,7 +49,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ choose: [id:string]; moveWidget: [id:string,frame:Frame]; revoked: []; replaced: []; disconnect: [] }>()
 const prefix = (props.terminal ? 'terminals/' : props.work ? 'work-releases/' : props.preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(props.id) + '/'
-const doc = ref<Manifest & { workRules?: ProjectPage['rules']; workPage?: ProjectPage }>()
+const doc = ref<WorkManifest>()
 const layoutPage = computed(() => props.layout ?? doc.value?.workPage)
 const values = ref<Readings>({})
 const selected = ref('')
@@ -657,6 +657,7 @@ onBeforeUnmount(() => {
     </form>
   </div>
   <WorkStage v-else-if="layoutPage" :page="layoutPage" :doc="doc" :values="values" :selected="selected"
+    :terminal-loop="terminal ? doc.terminalLoop : undefined"
     :editing="editing" :widget-id="widgetId" :bindings="bindings" :prefix="'/api/' + prefix + 'models/'"
     @select="runtime.select($event)" @choose="emit('choose',$event)" @move="(id,frame)=>emit('moveWidget',id,frame)"/>
   <div

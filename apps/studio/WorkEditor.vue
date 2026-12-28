@@ -12,6 +12,7 @@ import ConfirmDialog from './ConfirmDialog.vue'
 import WorkProperties from './WorkProperties.vue'
 import Viewer from './Viewer.vue'
 import TerminalManager from './TerminalManager.vue'
+import TerminalLoopSettings from './TerminalLoopSettings.vue'
 import './work.css'
 
 const props = defineProps<{ scene: Scene; selected: string; owner: boolean; actor: string; initialWork?: string }>()
@@ -44,6 +45,7 @@ const releaseDialog = ref<HTMLDialogElement>()
 const audience = ref<string[]>([])
 const extras = ref<Record<string,string[]>>({})
 const historyDialog = ref<HTMLDialogElement>()
+const loopSettings = ref<InstanceType<typeof TerminalLoopSettings>>()
 const managedRelease = ref<Release>()
 type Release = { id:string; number:number; revision:number; expires:number; revoked:number; restorable:number }
 const releases = ref<Release[]>([])
@@ -251,6 +253,8 @@ async function copy() {
 function summary(doc: ProjectDocument) {
   return [
     doc.page.template ? templateNames[doc.page.template.id] : '默认布局',
+    ...(doc.page.terminalLoop ? ['终端轮播 · ' + (doc.page.terminalLoop.enabled ? '开启' : '关闭') + ' · ' +
+      doc.page.terminalLoop.stations.map(s => (scene.cameraBookmarks?.find(b => b.id === s.bookmarkId)?.name ?? '书签失效') + ' ' + s.dwellSeconds + ' 秒').join(' → ')] : []),
     ...doc.page.widgets.map(w => titleOf(w) + ' · ' + frameText(w) + ' · ' +
       (w.deviceRefs ?? [w.deviceRef ?? w.input ?? w.sceneRef]).map(ref => devices.find(d=>d.id===ref)?.name ?? ref).join('、')),
     '挂起 · ' + (doc.page.suspended?.map(m=>moduleNames[m]).join('、') || '无'),
@@ -356,6 +360,7 @@ onBeforeUnmount(() => {
           <input hidden type="file" accept=".json" ref="importFile" aria-label="作品 JSON"
             @change="()=>{ const file=importFile?.files?.[0]; if(file){importFile!.value='';run(()=>importConfig(file))} }"/>
         </div>
+        <button aria-label="终端轮播" @click="loopSettings?.open()"><Play/>终端轮播<small>{{ page.terminalLoop?.enabled ? page.terminalLoop.stations.length + ' 站' : '关闭' }}</small></button>
       </div>
       <div class="work-group">
         <h3>布局模板</h3>
@@ -389,6 +394,8 @@ onBeforeUnmount(() => {
       @patch="patch(selectedId,$event)" @toggle="toggleRule" @try="trying=true" @recipe="recipe" @remove="removeWidget"/>
   </div>
   <ConfirmDialog ref="confirmDialog"/>
+  <TerminalLoopSettings ref="loopSettings" :bookmarks="scene.cameraBookmarks ?? []" :loop="page.terminalLoop"
+    @apply="terminalLoop=>change({ ...documentState, page:{ ...page, terminalLoop } })"/>
   <dialog ref="compareDialog" class="app-dialog work-compare" aria-label="比较草稿">
     <h2>比较草稿</h2>
     <div v-if="remote" class="work-columns">

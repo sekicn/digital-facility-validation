@@ -6,9 +6,10 @@ interface WorkNode extends Model {
   deviceRef: string
 }
 
-interface WorkManifest extends Manifest {
+export interface WorkManifest extends Manifest {
   workRules?: ProjectRule[]
   workPage?: ProjectPublicManifest['page']
+  terminalLoop?: ProjectPublicManifest['terminalLoop']
 }
 
 interface WorkSceneView {
@@ -44,6 +45,7 @@ export function workManifest(project: ProjectPublicManifest, view: WorkSceneView
     nodes,
     cards: view.cards,
     workRules: project.page.rules,
+    ...(project.terminalLoop && { terminalLoop: project.terminalLoop }),
     ...(project.page.template && { workPage: project.page }),
   }
 }

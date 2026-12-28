@@ -5,6 +5,8 @@ import { activePage, design, position, type Frame, type ProjectPage, type Projec
 import type { Manifest, Model, Scene } from '../../packages/scene-contract'
 import { labels, type Readings } from '../../packages/data-contract'
 import Canvas from './Canvas.vue'
+import TerminalPlayback from './TerminalPlayback.vue'
+import type { ProjectPublicManifest } from '../../packages/project-contract'
 import { moveFrame, titleOf } from './work-layout'
 import { createViewerQuery, formatViewerValue, viewerStatusLabel } from './viewer-query'
 import { isLiveMetric, metricFields } from './metric-layer'
@@ -13,6 +15,7 @@ import './work.css'
 const props = defineProps<{
   page: ProjectPage; doc: Manifest; values: Readings; selected: string; prefix: string
   editing: boolean; widgetId?: string; bindings?: Record<string,string>
+  terminalLoop?: ProjectPublicManifest['terminalLoop']
 }>()
 const emit = defineEmits<{ choose: [id:string]; select: [id:string]; move: [id:string,box:Frame] }>()
 const host = ref<HTMLElement>()
@@ -160,6 +163,8 @@ function style(widget: ProjectWidget) {
         <Canvas v-if="widget.sceneRef" :ref="el=>canvas=el as InstanceType<typeof Canvas> | undefined" :nodes="query.visibleNodes" :selected="selected"
           :camera="doc.defaultCamera" :environment="doc.environment" :prefix="prefix" :readings="readings" :captions="captions"
           presentation story-active @pick="id=>dispatch(widget,'tap',id)" @double-pick="(id,e)=>dispatch(widget,'doubleTap',id,e)"/>
+        <TerminalPlayback v-if="widget.sceneRef && terminalLoop && canvas && (canvas.assetState === 'ready' || canvas.assetState === 'partial')"
+          :stations="terminalLoop" :canvas="canvas"/>
         <div v-if="editing || !widget.sceneRef || widget.title" class="work-caption" :class="{draggable:editing}"
           @pointerdown="editing && start($event,widget)" @pointermove="move($event,widget)" @pointerup="finish"
           @pointercancel="drag=undefined">

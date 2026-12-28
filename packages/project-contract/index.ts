@@ -1,3 +1,5 @@
+import type { Scene } from '../scene-contract/index.ts'
+
 export type ProjectModule = 'space' | 'metrics' | 'attention' | 'details'
 export type ProjectQuery = 'selection.device' | 'dialog.device' | 'scope.devices' | 'event.device'
 export type ProjectAction = 'select' | 'open' | 'focus'
@@ -52,8 +54,27 @@ export interface ProjectRule {
   disabled?: boolean
 }
 
+export interface TerminalLoop {
+  enabled: boolean
+  stations: { bookmarkId: string; dwellSeconds: number }[]
+}
+
+export type TerminalStation = Scene['defaultCamera'] & { name: string; dwellSeconds: number }
+
+// Preserve the original station numbers when a bookmark was removed before publication.
+export function projectStations(loop: TerminalLoop, bookmarks: Scene['cameraBookmarks'] = []) {
+  return loop.stations.map(({ bookmarkId, dwellSeconds }): TerminalStation | null => {
+    const matches = bookmarks.filter(item => item.id === bookmarkId)
+    if (matches.length !== 1) return null
+    const { name, eye, target } = matches[0]
+    if (Math.hypot(...eye.map((value, i) => value - target[i])) < 0.001) return null
+    return { name, eye: [...eye], target: [...target], dwellSeconds }
+  })
+}
+
 export interface ProjectPage {
   id: string
+  terminalLoop?: TerminalLoop
   template?: { id: TemplateId; version: 1 }
   suspended?: ProjectModule[]
   widgets: ProjectWidget[]
@@ -69,6 +90,7 @@ export interface ProjectDocument {
 
 export interface ProjectPublicManifest {
   projectSchema: 1
+  terminalLoop?: (TerminalStation | null)[]
   modules: ProjectModule[]
   page: ProjectPage
 }
@@ -152,7 +174,7 @@ function validateProject(input: unknown) {
     if (enabled.has(value as ProjectModule)) fail(`project.modules.${index}`, '模块重复')
     enabled.add(value as ProjectModule)
   }
-  const page = record(root.page, ['id', 'widgets', 'rules', 'template', 'suspended'], 'project.page')
+  const page = record(root.page, ['id', 'widgets', 'rules', 'template', 'suspended', 'terminalLoop'], 'project.page')
   id(page.id, 'project.page.id')
   if (page.template !== undefined) {
     const template = record(page.template, ['id', 'version'], 'project.page.template')
@@ -164,6 +186,24 @@ function validateProject(input: unknown) {
     if (!page.template || new Set(suspended).size !== suspended.length ||
         suspended.some(item => item === 'space' || !enabled.has(item as ProjectModule)))
       fail('project.page.suspended', '挂起模块无效，三维空间是页面必需模块')
+  }
+  if (page.terminalLoop !== undefined) {
+    const path = 'project.page.terminalLoop'
+    const loop = record(page.terminalLoop, ['enabled', 'stations'], path)
+    if (!page.template || typeof loop.enabled !== 'boolean') fail(path, '需要布局模板和明确的播放开关')
+    const bookmarks = new Set<string>()
+    for (const [index, item] of list(loop.stations, path + '.stations', 3, 2).entries()) {
+      const key = path + '.stations.' + index
+      const station = record(item, ['bookmarkId', 'dwellSeconds'], key)
+      const bookmarkId = id(station.bookmarkId, key + '.bookmarkId')
+      if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(bookmarkId))
+        fail(key, '书签 ID 无效')
+      if (bookmarks.has(bookmarkId)) fail(key, '书签重复')
+      bookmarks.add(bookmarkId)
+      const seconds = station.dwellSeconds
+      if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 2 || seconds > 60)
+        fail(key, '停留时间应为 2–60 秒的整数')
+    }
   }
   const widgets = list(page.widgets, 'project.page.widgets', 64, 1)
   const widgetTypes = new Map<string, keyof typeof projectComponentRegistry>()
@@ -269,7 +309,7 @@ export function checkProjectResources(document: ProjectDocument, access: Project
   } }, access)
 }
 
-export function compileProject(input: unknown, access?: ProjectAccess): ProjectPublicManifest {
+export function compileProject(input: unknown, access?: ProjectAccess, bookmarks?: Scene['cameraBookmarks']): ProjectPublicManifest {
   const { document } = validateProject(input)
   const scenes = access?.scenes ?? {}
   const devices = access?.devices ?? {}
@@ -280,6 +320,7 @@ export function compileProject(input: unknown, access?: ProjectAccess): ProjectP
   const { widgets, rules } = activePage(document.page)
   return {
     projectSchema: 1,
+    ...(document.page.terminalLoop?.enabled && { terminalLoop: projectStations(document.page.terminalLoop, bookmarks) }),
     modules: document.modules.filter(module => !document.page.suspended?.includes(module)),
     page: {
       id: document.page.id,
