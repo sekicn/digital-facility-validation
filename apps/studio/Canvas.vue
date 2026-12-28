@@ -47,6 +47,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   pick: [id: string, additive?: boolean]
+  doublePick: [id: string, event: MouseEvent]
   hover: [id: string]
   surface:[id:string,point:Model['position']]
   failure:[message:string]
@@ -435,13 +436,14 @@ defineExpose({ focus, locate, stopCruise, currentCamera, applyView: (state: Scen
     @keydown.once="emit('interact')"
     @click.once="emit('interact')"
   >
-    <div class="render" ref="host" @pointermove="hoverModel" @pointerleave="clearHover" @pointerdown="stopCruise" @wheel.passive="stopCruise" />
+    <div class="render" ref="host" @pointermove="hoverModel" @pointerleave="clearHover" @pointerdown="stopCruise" @wheel.passive="stopCruise"
+      @dblclick="emit('doublePick',engine?.objectAt($event) || '',$event)" />
     <template v-if="presentation && !problem">
       <button v-for="{node,x,y,below} of callouts" :key="node.id"
         class="model-tag" :class="{below, 'layer-hover': hoverId===node.id}" :style="{left:x+'px',top:y+'px','--signal':layerColors?.[node.id]}"
         @pointerenter="$event.pointerType === 'mouse' && layerColors && emit('hover', node.id)" @pointerleave="clearHover" :aria-pressed="selected===node.id"
         :data-status="readings?.[node.id]?.status" :data-quality="readings?.[node.id]?.quality"
-        @click="stopCruise();emit('pick',node.id)">
+        @dblclick="emit('doublePick',node.id,$event)" @click="stopCruise();emit('pick',node.id)">
         <span>{{node.name}}</span>
         <b v-if="readings?.[node.id]?.quality === 'live' && readings[node.id].value != null" >{{captions?.[node.id]}}</b>
         <small v-else>{{labels[readings?.[node.id]?.quality ?? 'loading']}} · —</small>

@@ -489,7 +489,17 @@ export function openStore(dir, endpoint) {
   function validWorkDocument(input) {
     try {
       const document = parseProjectDocument(input)
-      compileProject(document, workResources())
+      const resources = workResources()
+      if (document.page.template) {
+        const scene = document.page.widgets.find(widget => widget.sceneRef).sceneRef
+        if (!Object.hasOwn(resources.scenes, scene)) fail(400, '作品场景不可用')
+        resources.devices = Object.fromEntries(viewerScene(draft(scene)).bindings.map(binding =>
+          [binding.deviceInstanceId, binding.deviceInstanceId]))
+      }
+      // Check dormant references too, without projecting them to readers.
+      compileProject({ ...document, page: {
+        ...document.page, suspended: undefined, rules: document.page.rules.map(rule => ({ ...rule, disabled: false })),
+      } }, resources)
       return document
     } catch (error) {
       if (error.publicCode) throw error
@@ -503,6 +513,12 @@ export function openStore(dir, endpoint) {
     const stored = { ...document, revision: 0 }
     run('INSERT INTO works(id,owner,revision,document,updated) VALUES (?,?,?,?,?)', id, owner, 0, JSON.stringify(stored), Date.now())
     return { id, document: stored }
+  }
+  function listWorks(scene, owner) {
+    return all('SELECT id,document FROM works WHERE owner=? ORDER BY updated DESC', owner).flatMap(row => {
+      const { page, revision } = JSON.parse(row.document)
+      return page.widgets.some(widget => widget.sceneRef === scene) ? [{ id: row.id, page: page.id, revision }] : []
+    })
   }
   function readWork(id, owner) {
     const row = get('SELECT id,document FROM works WHERE id=? AND owner=?', id, owner)
@@ -614,6 +630,7 @@ export function openStore(dir, endpoint) {
     for (const widget of document.page.widgets) {
       if (widget.sceneRef) sceneIds.add(widget.sceneRef)
       if (widget.deviceRef) deviceIds.add(widget.deviceRef)
+      for (const ref of widget.deviceRefs ?? []) deviceIds.add(ref)
     }
     for (const rule of document.page.rules) for (const action of rule.do) if (action.deviceRef) deviceIds.add(action.deviceRef)
     const access = {
@@ -850,7 +867,7 @@ export function openStore(dir, endpoint) {
   }
   return {
     check,source,publicCards,
-    createWork,readWork,saveWork,publishWork,workRelease,revokeWorkRelease,previewWork,copyWork,
+    createWork,listWorks,readWork,saveWork,publishWork,workRelease,revokeWorkRelease,previewWork,copyWork,
     workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,workReleaseTelemetryScene,workReleaseEvent,createWorkOffline,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,

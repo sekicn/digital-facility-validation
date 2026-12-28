@@ -195,6 +195,7 @@ export async function createApp(env = process.env) {
       api.get('/audit-logs',async req=>{authorize(req,'owner');return store.auditLogs(Number(req.query.limit))})
       api.get('/release-access/:id',async req=>{authorize(req,'owner');return store.releaseAccess(req.params.id,Number(req.query.limit))})
       api.get('/scenes',async()=>store.scenes())
+      api.get('/works',async req=>store.listWorks(req.query.scene,req.session.subject))
       api.post('/works',async req=>store.createWork(req.body?.document,req.session.subject))
       api.get('/works/:id',async req=>store.readWork(req.params.id,req.session.subject))
       api.put('/works/:id',async req=>store.saveWork(req.params.id,req.body?.revision,req.body?.document,req.session.subject))

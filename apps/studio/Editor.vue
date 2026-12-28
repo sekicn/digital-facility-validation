@@ -6,6 +6,7 @@ import {ancestors,reparent,tree} from '../../packages/scene-engine/tree'
 import {Eye,EyeOff,Lock,Unlock,MapPin,Folder,Settings2} from 'lucide-vue-next'
 import {readDraft,saveDraft,clearDraft} from './drafts'
 import Viewer from './Viewer.vue'
+import WorkEditor from './WorkEditor.vue'
 import Thumbnail from './Thumbnail.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import PromptDialog from './PromptDialog.vue'
@@ -411,6 +412,19 @@ const dirty = computed(() => JSON.stringify(doc.value) !== saved.value)
 const axes = ['X', 'Y', 'Z']
 const icons = { translate: Move, rotate: Rotate3D, scale: Scaling, select: MousePointer2 }
 const canvas = ref<InstanceType<typeof Canvas>>()
+const composing = ref(false)
+let sceneCamera: Scene['defaultCamera'] | undefined
+async function compose() {
+  if (dirty.value) await save()
+  if (dirty.value) throw Error('请先保存场景，再编排作品')
+  sceneCamera = canvas.value?.currentCamera()
+  composing.value = true
+}
+async function backToScene() {
+  composing.value = false
+  await nextTick()
+  if (sceneCamera) canvas.value?.applyView(sceneCamera)
+}
 const collapsed = ref(false),
   query = ref(''),
   preview = ref(false)
@@ -1007,6 +1021,7 @@ function duplicate() {
   selected.value=ids.get(n.id)!
 }
 function keys(e: KeyboardEvent) {
+  if (composing.value) return
   if (!doc.value || document.querySelector('dialog[open]') || e.defaultPrevented || e.isComposing) return
   const target=e.target
   const editing=target instanceof HTMLInputElement||target instanceof HTMLSelectElement||target instanceof HTMLTextAreaElement||(target instanceof HTMLElement&&target.isContentEditable)
@@ -1077,6 +1092,7 @@ onBeforeUnmount(() => {
     </form>
     <p v-else>正在检查工作区…</p>
   </div>
+  <WorkEditor v-else-if="composing" :scene="doc" :selected="selected" :owner="isOwner" @exit="backToScene" />
   <template v-else>
     <header>
       <strong><Boxes />空间工坊</strong><i />
@@ -1090,6 +1106,7 @@ onBeforeUnmount(() => {
       >
       <span class="workspace-role" :title="actor">{{ isOwner ? 'OWNER' : 'EDITOR' }}</span>
       <span class="grow" />
+      <button v-if="!preview" class="outline" :disabled="busy" @click="action(compose)"><LayoutGrid/>作品编排</button>
       <template v-if="!preview"
         ><button title="撤销 Ctrl Z" :disabled="!history.length" @click="undo()"><Undo2 /></button
         ><button title="重做 Ctrl Y" :disabled="!future.length" @click="undo(true)"><Redo2 /></button

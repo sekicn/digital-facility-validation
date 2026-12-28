@@ -1,6 +1,30 @@
 export type ProjectModule = 'space' | 'metrics' | 'attention' | 'details'
 export type ProjectQuery = 'selection.device' | 'dialog.device' | 'scope.devices' | 'event.device'
 export type ProjectAction = 'select' | 'open' | 'focus'
+export const templateIds = ['overlay', 'columns', 'bottom', 'side'] as const
+export type TemplateId = typeof templateIds[number]
+export const anchors = ['topLeft', 'topRight', 'bottomLeft', 'bottomRight', 'center'] as const
+export interface Frame {
+  anchor: typeof anchors[number]
+  x: number
+  y: number
+  width: number
+  height: number
+  z: number
+}
+export const design = { width: 1920, height: 1080, grid: 8 }
+export function frameOrigin(frame: Frame) {
+  const horizontal = design.width - frame.width
+  const vertical = design.height - frame.height
+  return {
+    x: frame.anchor === 'center' ? horizontal / 2 : frame.anchor.endsWith('Right') ? horizontal : 0,
+    y: frame.anchor === 'center' ? vertical / 2 : frame.anchor.startsWith('bottom') ? vertical : 0,
+  }
+}
+export function position(frame: Frame) {
+  const origin = frameOrigin(frame)
+  return { left: origin.x + frame.x, top: origin.y + frame.y }
+}
 
 export interface ProjectWidget {
   id: string
@@ -8,6 +32,11 @@ export interface ProjectWidget {
   input?: ProjectQuery
   sceneRef?: string
   deviceRef?: string
+  deviceRefs?: string[]
+  frame?: Frame
+  title?: string
+  surface?: 'solid' | 'quiet'
+  chart?: 'values' | 'bars'
 }
 
 export interface ProjectRuleAction {
@@ -20,10 +49,13 @@ export interface ProjectRuleAction {
 export interface ProjectRule {
   on: string
   do: ProjectRuleAction[]
+  disabled?: boolean
 }
 
 export interface ProjectPage {
   id: string
+  template?: { id: TemplateId; version: 1 }
+  suspended?: ProjectModule[]
   widgets: ProjectWidget[]
   rules: ProjectRule[]
 }
@@ -49,9 +81,25 @@ export interface ProjectAccess {
 export const projectComponentRegistry = {
   'viewport@1': { module: 'space', events: ['tap', 'doubleTap'], inputs: [], sceneRef: true, deviceRef: false },
   'attention@1': { module: 'attention', events: ['activate'], inputs: ['scope.devices'], sceneRef: false, deviceRef: false },
-  'detail@1': { module: 'details', events: [], inputs: ['selection.device', 'dialog.device'], sceneRef: false, deviceRef: true },
+  'detail@1': { module: 'details', events: [], inputs: ['selection.device', 'dialog.device', 'event.device'], sceneRef: false, deviceRef: true },
+  'metric@1': { module: 'metrics', events: ['activate'], inputs: ['selection.device', 'scope.devices', 'event.device'], sceneRef: false, deviceRef: true },
   'detailDialog@1': { module: 'details', events: ['activate'], inputs: ['dialog.device'], sceneRef: false, deviceRef: true },
 } as const
+
+export function widgetModule(widget: ProjectWidget) {
+  return projectComponentRegistry[widget.type as keyof typeof projectComponentRegistry].module
+}
+
+export function activePage(page: ProjectPage) {
+  const widgets = page.widgets.filter(widget => !page.suspended?.includes(widgetModule(widget)))
+  const ids = new Set(widgets.map(widget => widget.id))
+  const rules = page.rules.flatMap(rule => {
+    if (rule.disabled || !ids.has(rule.on.split('.')[0])) return []
+    const steps = rule.do.filter(step => step.action === 'select' || ids.has(step.target))
+    return steps.length ? [{ on: rule.on, do: steps }] : []
+  })
+  return { widgets, rules }
+}
 
 const modules = new Set<ProjectModule>(['space', 'metrics', 'attention', 'details'])
 const actions = new Set<ProjectAction>(['select', 'open', 'focus'])
@@ -79,6 +127,19 @@ function list(value: unknown, path: string, max: number, minimum = 0) {
   return value
 }
 
+function checkFrame(value: unknown, path: string) {
+  const frame = record(value, ['anchor', 'x', 'y', 'width', 'height', 'z'], path)
+  if (!anchors.includes(frame.anchor as Frame['anchor'])) fail(path, '锚点无效')
+  for (const key of ['x', 'y', 'width', 'height', 'z']) {
+    if (!Number.isSafeInteger(frame[key])) fail(path, '位置、尺寸和层级须为整数')
+  }
+  const box = value as Frame
+  const { left, top } = position(box)
+  if (box.width < 160 || box.height < 96 || left < 0 || top < 0 ||
+      left + box.width > design.width || top + box.height > design.height || box.z < 0 || box.z > 99)
+    fail(path, '组件超出画布或层级范围')
+}
+
 function validateProject(input: unknown) {
   const root = record(input, ['projectSchema', 'revision', 'modules', 'page'], 'project')
   if (root.projectSchema !== 1) fail('project.projectSchema', '仅支持 1')
@@ -91,24 +152,51 @@ function validateProject(input: unknown) {
     if (enabled.has(value as ProjectModule)) fail(`project.modules.${index}`, '模块重复')
     enabled.add(value as ProjectModule)
   }
-  const page = record(root.page, ['id', 'widgets', 'rules'], 'project.page')
+  const page = record(root.page, ['id', 'widgets', 'rules', 'template', 'suspended'], 'project.page')
   id(page.id, 'project.page.id')
+  if (page.template !== undefined) {
+    const template = record(page.template, ['id', 'version'], 'project.page.template')
+    if (!templateIds.includes(template.id as TemplateId) || template.version !== 1)
+      fail('project.page.template', '模板或版本无效')
+  }
+  if (page.suspended !== undefined) {
+    const suspended = list(page.suspended, 'project.page.suspended', 3)
+    if (!page.template || new Set(suspended).size !== suspended.length ||
+        suspended.some(item => item === 'space' || !enabled.has(item as ProjectModule)))
+      fail('project.page.suspended', '挂起模块无效，三维空间是页面必需模块')
+  }
   const widgets = list(page.widgets, 'project.page.widgets', 64, 1)
   const widgetTypes = new Map<string, keyof typeof projectComponentRegistry>()
   for (const [index, value] of widgets.entries()) {
     const path = `project.page.widgets.${index}`
-    const widget = record(value, ['id', 'type', 'input', 'sceneRef', 'deviceRef'], path)
+    const widget = record(value, ['id', 'type', 'input', 'sceneRef', 'deviceRef', 'deviceRefs', 'frame', 'title', 'surface', 'chart'], path)
     const widgetId = id(widget.id, path + '.id')
     if (widgetTypes.has(widgetId)) fail(path + '.id', '组件 ID 重复')
     const type = widget.type as keyof typeof projectComponentRegistry
     const registration = projectComponentRegistry[type]
-    if (!registration) fail(path + '.type', '未注册组件')
+    if (typeof type !== 'string' || !Object.hasOwn(projectComponentRegistry, type)) fail(path + '.type', '未注册组件')
     if (!enabled.has(registration.module)) fail(path + '.type', '所需模块未启用：' + registration.module)
     widgetTypes.set(widgetId, type)
-    if (widget.input !== undefined && !(registration.inputs as readonly string[]).includes(String(widget.input)))
+    if (widget.input !== undefined && (typeof widget.input !== 'string' || !(registration.inputs as readonly string[]).includes(widget.input)))
       fail(path + '.input', '组件不接收此 input')
-    if (registration.inputs.length && widget.input === undefined && widget.deviceRef === undefined)
+    if (registration.inputs.length && widget.input === undefined && widget.deviceRef === undefined && widget.deviceRefs === undefined)
       fail(path + '.input', '缺少 input 或 deviceRef')
+    if (widget.deviceRefs !== undefined) {
+      if (type !== 'metric@1' && type !== 'attention@1') fail(path, '组件不接受设备集合')
+      if (widget.input !== undefined || widget.deviceRef !== undefined) fail(path, '不得同时指定多个数据范围')
+      const refs = list(widget.deviceRefs, path + '.deviceRefs', 64, 1)
+      refs.forEach(ref => id(ref, path + '.deviceRefs'))
+      if (new Set(refs).size !== refs.length) fail(path, '设备集合重复')
+    }
+    if (widget.frame !== undefined) {
+      if (type === 'detailDialog@1') fail(path, '弹窗不占用画布')
+      checkFrame(widget.frame, path + '.frame')
+    } else if (page.template && type !== 'detailDialog@1') fail(path, '模板组件缺少位置和尺寸')
+    if (widget.title !== undefined && (typeof widget.title !== 'string' || !widget.title.trim() ||
+        widget.title.length > 48 || /[<>\u0000-\u001f]/.test(widget.title))) fail(path, '标题须为 1–48 个纯文本字符')
+    if (widget.surface !== undefined && widget.surface !== 'solid' && widget.surface !== 'quiet') fail(path, '外观无效')
+    if (widget.chart !== undefined && (type !== 'metric@1' || (widget.chart !== 'bars' && widget.chart !== 'values')))
+      fail(path, '图表类型无效')
     if (registration.sceneRef) id(widget.sceneRef, path + '.sceneRef')
     else if (widget.sceneRef !== undefined) fail(path + '.sceneRef', '组件不接受 sceneRef')
     if (widget.deviceRef !== undefined) {
@@ -118,11 +206,14 @@ function validateProject(input: unknown) {
     if (widget.input !== undefined && widget.deviceRef !== undefined) fail(path, 'input 与 deviceRef 不得同时提供')
   }
   const rules = list(page.rules, 'project.page.rules', 64)
+  const viewports = [...widgetTypes.values()].filter(type => type === 'viewport@1').length
+  if (viewports > 1 || (page.template && viewports !== 1)) fail('project.page', '页面只允许一个有效三维视口')
   const graph = new Map<string, Set<string>>()
   for (const widgetId of widgetTypes.keys()) graph.set(widgetId, new Set())
   for (const [ruleIndex, value] of rules.entries()) {
     const path = `project.page.rules.${ruleIndex}`
-    const rule = record(value, ['on', 'do'], path)
+    const rule = record(value, ['on', 'do', 'disabled'], path)
+    if (rule.disabled !== undefined && typeof rule.disabled !== 'boolean') fail(path, '交互开关无效')
     if (typeof rule.on !== 'string') fail(path + '.on', '需要组件事件')
     const parts = rule.on.split('.')
     if (parts.length !== 2 || !widgetTypes.has(parts[0])) fail(path + '.on', '事件来源不存在')
@@ -147,7 +238,7 @@ function validateProject(input: unknown) {
       }
       if ((action.device === undefined) === (action.deviceRef === undefined))
         fail(actionPath, 'device 与 deviceRef 必须且只能提供一项，不得同时提供')
-      if (action.device !== undefined && !actionQueries.has(String(action.device)))
+      if (action.device !== undefined && (typeof action.device !== 'string' || !actionQueries.has(action.device)))
         fail(actionPath + '.device', '只允许声明式设备查询')
       if (action.deviceRef !== undefined) id(action.deviceRef, actionPath + '.deviceRef')
       if (kind === 'open') graph.get(sourceId)!.add(target)
@@ -179,19 +270,26 @@ export function compileProject(input: unknown, access?: ProjectAccess): ProjectP
     if (!Object.hasOwn(grants, internal)) fail(path, `${kind}引用未获授权：${internal}`)
     return id(grants[internal], path)
   }
+  const { widgets, rules } = activePage(document.page)
   return {
     projectSchema: 1,
-    modules: [...document.modules],
+    modules: document.modules.filter(module => !document.page.suspended?.includes(module)),
     page: {
       id: document.page.id,
-      widgets: document.page.widgets.map(widget => ({
+      ...(document.page.template && { template: { ...document.page.template } }),
+      widgets: widgets.map(widget => ({
         id: widget.id,
         type: widget.type,
+        ...(widget.title && { title: widget.title }),
+        ...(widget.frame && { frame: { ...widget.frame } }),
+        ...(widget.surface && { surface: widget.surface }),
+        ...(widget.chart && { chart: widget.chart }),
+        ...(widget.deviceRefs && { deviceRefs: widget.deviceRefs.map(ref => projectRef(devices, ref, 'page.widgets.' + widget.id, '设备')) }),
         ...(widget.input !== undefined ? { input: widget.input } : {}),
         ...(widget.sceneRef !== undefined ? { sceneRef: projectRef(scenes, widget.sceneRef, `page.widgets.${widget.id}.sceneRef`, '场景') } : {}),
         ...(widget.deviceRef !== undefined ? { deviceRef: projectRef(devices, widget.deviceRef, `page.widgets.${widget.id}.deviceRef`, '设备') } : {}),
       })),
-      rules: document.page.rules.map(rule => ({
+      rules: rules.map(rule => ({
         on: rule.on,
         do: rule.do.map(action => ({
           action: action.action,

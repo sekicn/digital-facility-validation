@@ -7,6 +7,8 @@ import './display.css'
 import { createViewerRuntime } from './viewer-runtime'
 import { workReleaseAdapter } from './work-release'
 import Canvas from './Canvas.vue'
+import WorkStage from './WorkStage.vue'
+import type { ProjectPage, Frame } from '../../packages/project-contract'
 import Choice from './Choice.vue'
 import { distribution, isLiveMetric, metricFields, metricLayers, palette, type MetricGroup } from './metric-layer'
 import { createViewerQuery, formatViewerValue as format, viewerEventLabel as eventLabel, viewerStatusLabel as statusLabel } from './viewer-query'
@@ -40,9 +42,15 @@ import {
   ChevronRight,
 } from 'lucide-vue-next'
 
-const props = defineProps<{ id: string; preview?: boolean; offline?: boolean; work?: boolean }>()
+const props = defineProps<{
+  id: string; preview?: boolean; offline?: boolean; work?: boolean
+  layout?: ProjectPage; editing?: boolean; widgetId?: string
+  bindings?: Record<string,string>; initialSelection?: string
+}>()
+const emit = defineEmits<{ choose: [id:string]; moveWidget: [id:string,frame:Frame] }>()
 const prefix = (props.work ? 'work-releases/' : props.preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(props.id) + '/'
-const doc = ref<Manifest & { workRules?: import('../../packages/project-contract/index.ts').ProjectRule[] }>()
+const doc = ref<Manifest & { workRules?: ProjectPage['rules']; workPage?: ProjectPage }>()
+const layoutPage = computed(() => props.layout ?? doc.value?.workPage)
 const values = ref<Readings>({})
 const selected = ref('')
 const message = ref(props.offline ? '正在打开离线快照…' : '正在打开只读发布…')
@@ -560,6 +568,7 @@ function endStory() {
   storyOrigin.value = undefined
 }
 function viewerKeys(event: KeyboardEvent) {
+  if (layoutPage.value) return
   if (ledgerDialog.value?.open) return
   const target = event.target
   if (
@@ -616,6 +625,9 @@ onMounted(() => {
     offline: props.offline,
     token: props.preview ? '' : location.hash.slice(1),
     work: props.work,
+  }).then(generation => {
+    if (props.initialSelection && sceneObjects.value.some(node => node.id === props.initialSelection))
+      runtime.select(props.initialSelection, generation)
   })
 })
 onBeforeUnmount(() => {
@@ -635,6 +647,9 @@ onBeforeUnmount(() => {
       <p>发布访问仅包含当前版本的场景和已授权展示字段。</p>
     </form>
   </div>
+  <WorkStage v-else-if="layoutPage" :page="layoutPage" :doc="doc" :values="values" :selected="selected"
+    :editing="editing" :widget-id="widgetId" :bindings="bindings" :prefix="'/api/' + prefix + 'models/'"
+    @select="runtime.select($event)" @choose="emit('choose',$event)" @move="(id,frame)=>emit('moveWidget',id,frame)"/>
   <div
     v-else
     ref="shell"

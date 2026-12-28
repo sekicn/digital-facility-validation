@@ -8,6 +8,7 @@ interface WorkNode extends Model {
 
 interface WorkManifest extends Manifest {
   workRules?: ProjectRule[]
+  workPage?: ProjectPublicManifest['page']
 }
 
 interface WorkSceneView {
@@ -43,6 +44,7 @@ export function workManifest(project: ProjectPublicManifest, view: WorkSceneView
     nodes,
     cards: view.cards,
     workRules: project.page.rules,
+    ...(project.page.template && { workPage: project.page }),
   }
 }
 
