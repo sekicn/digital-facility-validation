@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite apps/legacy-room",
+    "demo": "vite build apps/studio && node scripts/interview-demo.mjs",
     "build": "npm run typecheck && npm run build:legacy && vite build apps/studio",
     "preview": "vite preview apps/legacy-room",
     "build:legacy": "vite build apps/legacy-room",

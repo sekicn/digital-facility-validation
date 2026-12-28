@@ -1,0 +1,196 @@
+.interview {
+  --surface: #101e2b;
+  --edge: #2c4050;
+  --soft: #a2b7c8;
+  --blue: #8cdcff;
+  --hot: #ff9284;
+  --gap: clamp(16px, 1.5vw, 36px);
+  --rail: clamp(330px, 24vw, 640px);
+  background: #0c1625;
+  color: #ecf5ff;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) var(--rail);
+  font-size: clamp(15px, 1vw, 26px);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.interview svg.lucide { width: 1.18em; height: 1.18em; }
+.interview button { font: inherit; border-radius: 7px; min-height: 2.35em; }
+.interview button:hover:not(:disabled) { background-color: #21394b; }
+.interview h1, .interview h2, .interview p, .interview dl, .interview dd { margin: 0; }
+.interview h1, .interview h2 { font-size: 1.38em; font-weight: 600; letter-spacing: .02em; }
+.interview small { font-size: .48em; color: var(--soft); }
+.iv-head, .iv-heading, .iv-tools, .iv-state, .iv-connection, .iv-feed div,
+.iv-intro > span, .iv-meters span { display: flex; align-items: center; gap: .55em; }
+.iv-head {
+  grid-column: 1 / -1;
+  gap: 1em;
+  padding: .8em var(--gap);
+  background: #101d29;
+  border-bottom: 1px solid var(--edge);
+}
+.iv-head button, .iv-pop .iv-heading button { width: 2.35em; border: 1px solid #3c5263; }
+.iv-source { font-size: .83em; color: #f6ce82; border: 1px solid #756042; border-radius: 4px; padding: .18em .65em; }
+.iv-connection { margin-left: auto; font-size: .9em; color: var(--blue); }
+.iv-connection.lost { color: var(--hot); }
+.iv-stage { grid-area: 2 / 1; position: relative; min-height: 0; overflow: hidden; }
+.iv-stage .viewport { width: 100%; height: 100%; }
+.iv-stage .viewport > footer { display: none; }
+.iv-stage .model-tag {
+  --signal: #c1ced7;
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 22px));
+  display: grid;
+  justify-items: start;
+  gap: .05em;
+  padding: .4em .85em;
+  border: 1px solid #46647b;
+  border-left: 3px solid var(--signal);
+  background: #0b1828f2;
+  font-size: clamp(14px, 1vw, 28px);
+}
+.iv-stage .model-tag::after {
+  content: '';
+  position: absolute;
+  height: 22px;
+  left: 50%;
+  top: 100%;
+  border-left: 1px solid var(--signal);
+}
+.iv-stage .model-tag.below,
+.iv-stage[data-view=focus] .model-tag[aria-pressed=true] { transform: translate(-50%, 22px); }
+.iv-stage .model-tag.below::after,
+.iv-stage[data-view=focus] .model-tag[aria-pressed=true]::after { top: -22px; }
+.interview [data-status=normal] { --signal: #64e1bc; }
+.interview [data-status=critical], .interview [data-status=warning] { --signal: var(--hot); }
+.iv-stage .model-tag[aria-pressed=true] { outline: 2px solid var(--blue); outline-offset: 2px; color: white; }
+.iv-stage .model-tag b { font-size: 1.28em; color: var(--signal); }
+.iv-stage .model-tag small { font-size: .95em; }
+.iv-tools {
+  position: absolute;
+  z-index: 2;
+  inset: 1em var(--gap) auto;
+  justify-content: space-between;
+  font-size: .88em;
+  color: var(--soft);
+  pointer-events: none;
+}
+.iv-tools > div { display: flex; padding: 4px; border-radius: 9px; background: #132333f2; border: 1px solid var(--edge); pointer-events: auto; }
+.iv-tools button { padding-inline: 1.1em; }
+.iv-tools button[aria-pressed=true] { background: #264961; color: #c4edff; }
+.iv-meters { grid-area: 3 / 1; display: grid; grid-template-columns: 1fr 1fr; gap: 1em; padding: 0 var(--gap) var(--gap); }
+.iv-meters button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  justify-items: start;
+  gap: .35em 1em;
+  background: var(--surface);
+  border: 1px solid #344a60;
+  padding: 1em 1.3em;
+}
+.iv-meters button[aria-pressed=true] { background: #142c40; border-color: var(--blue); color: white; }
+.iv-meters button > span:last-child { color: var(--soft); font-size: .9em; }
+.iv-meters b, .iv-temperature { font-size: 2.65em; line-height: 1.16; font-weight: 600; }
+.iv-meters .iv-state { justify-self: end; }
+.iv-state { color: var(--signal, var(--soft)); }
+.iv-state::before { content: ''; width: .46em; height: .46em; background: currentColor; border-radius: 50%; }
+.iv-rail {
+  grid-area: 2 / 2 / 4;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--edge);
+  background: var(--surface);
+  min-height: 0;
+  overflow: auto;
+}
+.iv-rail section { padding: var(--gap); }
+.iv-heading { color: var(--soft); font-size: .95em; margin-bottom: 1.1em; }
+.iv-heading > :last-child { margin-left: auto; }
+.iv-heading span { font-size: .9em; }
+.iv-temperature { font-size: 3.5em; margin-top: .18em; }
+.interview [data-status=critical] :is(.iv-temperature,b) { color: var(--hot); }
+.interview dl { margin: 1em 0; }
+.interview dl > div { display: flex; justify-content: space-between; padding: .35em 0; }
+.interview dt { color: var(--soft); }
+.iv-selection > button, .iv-return, .iv-intro button {
+  width: 100%;
+  background: #203b50;
+  border: 1px solid #39647f;
+  color: #b9eaff;
+}
+.iv-alarms { border-block: 1px solid var(--edge); flex: 1; }
+.iv-alarms button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: .4em;
+  text-align: left;
+  background: #33252c;
+  color: #ffe5e2;
+  border: 1px solid #694148;
+  padding: .82em 1em;
+  margin-top: .6em;
+  white-space: normal;
+}
+.iv-alarms button span { grid-column: 1/-1; color: var(--hot); }
+.iv-feed { display: grid; grid-template-columns: 1fr auto; gap: .35em; align-items: center; font-size: .85em; }
+.iv-feed span { color: var(--soft); }
+.iv-feed button { grid-area: 1 / 2 / 3; border: 1px solid #425768; }
+.iv-pop {
+  width: min(90vw, var(--rail));
+  margin: auto var(--gap) auto auto;
+  padding: var(--gap);
+  border: 1px solid #45667d;
+  background: #132434;
+  color: #ecf5ff;
+  font-size: inherit;
+}
+.iv-pop::backdrop { background: rgb(1 9 18 / .26); }
+.interview .iv-pop p { margin-top: .75em; color: var(--hot); font-size: 1.08em; }
+.iv-pop .iv-state { margin-top: .65em; }
+.iv-error, .iv-retry { position: fixed; z-index: 3; left: 50%; top: 30%; transform: translateX(-50%); padding: 1em; background: var(--surface); }
+.iv-error { top: 10%; color: var(--hot); }
+.interview.is-entry { grid-template-columns: 32% minmax(0, 1fr); }
+.is-entry .iv-stage { grid-area: 2 / 2 / 4; }
+.iv-intro { grid-area: 2 / 1 / 4; align-self: center; padding: 3vw; }
+.iv-intro > span { color: var(--blue); }
+.iv-intro h2 { margin-block: .42em; font-size: 3.35vw; }
+.iv-intro p { color: var(--soft); }
+.iv-intro button { margin-top: 2em; width: auto; padding: .65em 1.6em; gap: 1.6em; }
+@media (max-height: 850px) and (min-width: 901px) {
+  .interview { --gap: 16px; font-size: 15px; }
+  .iv-meters button { padding: .65em 1em; }
+  .iv-selection .iv-temperature { font-size: 2.8em; }
+  .iv-heading { margin-bottom: .6em; }
+}
+@media (max-width: 900px) {
+  .interview { display: block; min-height: 100dvh; height: auto; flex: none; font-size: 15px; }
+  .iv-head { flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
+  .iv-head h1 { font-size: clamp(15px, 4.65vw, 22px); }
+  .iv-head button { min-height: 40px; width: 40px; }
+  .iv-source { margin-left: auto; padding: .2em .35em; font-size: 12px; }
+  .iv-head .iv-fullscreen, .iv-tools span, .iv-feed button { display: none; }
+  .iv-connection { width: 100%; margin: 0 0 0 48px; }
+  .iv-stage { display: flex; flex-direction: column; height: clamp(310px, 82vw, 460px); }
+  .iv-stage .viewport { flex: 1; height: auto; order: 0; }
+  .iv-stage .model-tag { font-size: 12px; padding: .3em .55em; }
+  .iv-tools { position: relative; inset: auto; justify-content: center; padding-top: 6px; }
+  .iv-tools button { min-height: 36px; }
+  .iv-meters { gap: 10px; padding: 0 12px 12px; }
+  .iv-meters button { padding: 10px; gap: 5px; }
+  .iv-meters b { font-size: 1.95em; }
+  .iv-meters svg.lucide, .iv-meters button > span:last-child { display: none; }
+  .iv-meters .iv-state { font-size: .86em; }
+  .iv-rail { border: 0; overflow: visible; }
+  .iv-rail section { padding: 16px; }
+  .iv-heading { margin-bottom: .55em; }
+  .iv-alarms { order: -1; }
+  .iv-alarms button { padding: .65em .9em; }
+  .iv-selection .iv-temperature { font-size: 2.6em; }
+  .iv-pop { margin: auto; }
+  .iv-intro { text-align: center; padding: 24px; }
+  .iv-intro > span { justify-content: center; }
+  .iv-intro h2 { font-size: 28px; }
+}
