@@ -43,12 +43,12 @@ import {
 } from 'lucide-vue-next'
 
 const props = defineProps<{
-  id: string; preview?: boolean; offline?: boolean; work?: boolean
+  id: string; preview?: boolean; offline?: boolean; work?: boolean; terminal?: boolean
   layout?: ProjectPage; editing?: boolean; widgetId?: string
   bindings?: Record<string,string>; initialSelection?: string
 }>()
-const emit = defineEmits<{ choose: [id:string]; moveWidget: [id:string,frame:Frame] }>()
-const prefix = (props.work ? 'work-releases/' : props.preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(props.id) + '/'
+const emit = defineEmits<{ choose: [id:string]; moveWidget: [id:string,frame:Frame]; revoked: []; disconnect: [] }>()
+const prefix = (props.terminal ? 'terminals/' : props.work ? 'work-releases/' : props.preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(props.id) + '/'
 const doc = ref<Manifest & { workRules?: ProjectPage['rules']; workPage?: ProjectPage }>()
 const layoutPage = computed(() => props.layout ?? doc.value?.workPage)
 const values = ref<Readings>({})
@@ -99,11 +99,16 @@ let clock = 0
 const runtime = createViewerRuntime({
   api: (path, method = 'GET', body) => api(path, method, body),
   fetch: url => fetch(url),
-  stream: url => new EventSource(url),
+  stream: url => {
+    const stream = new EventSource(url)
+    if (props.terminal) stream.addEventListener('terminal-revoked', () => emit('revoked'))
+    return stream
+  },
+  onDisconnect: props.terminal ? () => emit('disconnect') : undefined,
   now: () => Date.now(),
   setTimeout: (callback, delay) => window.setTimeout(callback, delay),
   clearTimeout: handle => window.clearTimeout(handle as number),
-  adapter: props.work ? workReleaseAdapter(api) : undefined,
+  adapter: props.work ? workReleaseAdapter(api, props.terminal) : undefined,
   consumeToken: () => {
     if (!props.preview) history.replaceState(null, '', location.pathname + location.search)
   },
@@ -623,7 +628,8 @@ onMounted(() => {
     id: props.id,
     preview: props.preview,
     offline: props.offline,
-    token: props.preview ? '' : location.hash.slice(1),
+    token: props.preview || props.terminal ? '' : location.hash.slice(1),
+    terminal: props.terminal,
     work: props.work,
   }).then(generation => {
     if (props.initialSelection && sceneObjects.value.some(node => node.id === props.initialSelection))

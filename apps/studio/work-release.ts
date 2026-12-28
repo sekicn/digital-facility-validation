@@ -52,12 +52,13 @@ export function workReadings(readings: Readings, nodes: WorkNode[]): Readings {
   return Object.fromEntries(nodes.map(node => [node.id, readings[node.deviceRef] ?? unavailable('loading')]))
 }
 
-export function workReleaseAdapter(api: (path: string) => Promise<any>) {
+export function workReleaseAdapter(api: (path: string) => Promise<any>, terminal = false) {
   return {
     async manifest(id: string) {
+      const prefix = (terminal ? 'terminals/' : 'work-releases/') + encodeURIComponent(id)
       const [project, view] = await Promise.all([
-        api('work-releases/' + encodeURIComponent(id) + '/manifest'),
-        api('work-releases/' + encodeURIComponent(id) + '/scene'),
+        api(prefix + '/manifest'),
+        api(prefix + '/scene'),
       ])
       return workManifest(project, view)
     },

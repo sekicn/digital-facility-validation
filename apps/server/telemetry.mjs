@@ -230,10 +230,11 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
       last = Date.now()
     const client = { release, close }
     const disconnect=onOpen?.(scene)
-    function close() {
+    function close(revoked) {
       if (!clients.delete(client)) return
       clearInterval(tick)
-      res.end()
+      if (revoked === true) res.end('event: terminal-revoked\ndata: {}\n\n')
+      else res.end()
       disconnect?.()
       if (!clients.size) clearTimeout(timer)
     }
@@ -287,8 +288,8 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
      }
     },
     open,
-    close(id) {
-      for (const c of clients) if (!id || id === c.release) c.close()
+    close(id, revoked) {
+      for (const c of clients) if (!id || id === c.release) c.close(revoked)
     },
   }
 }
@@ -445,8 +446,8 @@ export function createScheduler({store,testUrl,testKey,testPeriod,policy,box,aud
  })
  return {
   open:streams.open,canRead,
-  close(id){
-   streams.close(id)
+  close(id, revoked){
+   streams.close(id, revoked)
    if(!id){
     closed=true
     for(const record of tasks.values())record.adapter?.close()

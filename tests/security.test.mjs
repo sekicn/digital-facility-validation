@@ -224,7 +224,7 @@ test('006 迁移旧 Scene v1 为可复用设备目录且不改稳定 deviceInsta
   assert.equal(store.deviceProfiles()[0].detailTemplateVersion.length > 0, true)
   const migrated = new DatabaseSync(join(dir, 'workspace.sqlite'))
   t.after(() => migrated.close())
-  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 13)
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 14)
 })
 
 test('设备目录 API 跨场景复用，公开清单冻结 alias 与显式字段并支持安全链接', async (t) => {

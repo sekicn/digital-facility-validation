@@ -61,6 +61,9 @@ export async function createApp(env = process.env) {
   const policy=sourcePolicy(env.REST_ALLOWLIST)
   const box=secretBox(env.SOURCE_MASTER_KEY)
   const testPeriod=Number(env.POLL_MS??10000)
+  const terminalLeaseMs = Number(env.TERMINAL_SESSION_MS ?? 60000)
+  if (!Number.isInteger(terminalLeaseMs) || terminalLeaseMs < 5000 || terminalLeaseMs > 300000)
+    throw Error('终端会话有效期应为 5000–300000 ms')
   if(!Number.isInteger(testPeriod)||testPeriod<2000||testPeriod>60000)throw Error('周期应为 2000–60000 ms')
   const store=openStore(env.STORAGE||'.storage',url)
   const archive=env.archive??createArchiveFromEnv(env)
@@ -72,6 +75,7 @@ export async function createApp(env = process.env) {
     forceCloseConnections: process.env.NODE_ENV === 'test',
   })
   const sessions = new Map()
+  const terminalSessions = new Map()
   await app.register(cookie)
   await app.register(limit, { max: 240, timeWindow: 60000 })
   app.addContentTypeParser(
@@ -114,6 +118,7 @@ export async function createApp(env = process.env) {
   })
   const cleanup = setInterval(() => {
     for(const [id,s] of sessions)if(s.until<=Date.now())sessions.delete(id)
+    for(const [id,s] of terminalSessions)if(s.until<=Date.now())terminalSessions.delete(id)
     for(const [id,p] of previews)if(p.until<=Date.now())previews.delete(id)
   }, 60000)
   cleanup.unref()
@@ -139,6 +144,19 @@ export async function createApp(env = process.env) {
       fail(403, '访问已失效或没有权限')
     req.session=session
     return session.until
+  }
+  function authorizeTerminal(req, id) {
+    const session=terminalSessions.get(hash(req.cookies.terminal || ''))
+    if(!session||session.id!==id||session.until<=Date.now())fail(403,'终端会话已失效')
+    const terminal=store.terminal(id)
+    if(!terminal.credentialDigest)fail(403,'终端尚未配对')
+    return { ...terminal, session }
+  }
+  function disconnectTerminal(id) {
+    hub.close('terminal:'+id, true)
+    for(const [key,session] of terminalSessions) {
+      if(session.id===id) terminalSessions.delete(key)
+    }
   }
   const audit=(req,event,result,target)=>store.audit(event,result,target,req.session?.subject??'owner',req.ip)
   const restricted = { config: { rateLimit: { max: 12, timeWindow: 60000 } } }
@@ -219,10 +237,37 @@ export async function createApp(env = process.env) {
        const published=store.publishWork(req.params.id,req.session.subject,req.body?.revision,hash(token),Date.now()+days*86400000,req.body?.audience)
        return {...published,token}
       })
+      api.get('/terminals',async req=>{
+       authorize(req,'owner')
+       return store.terminals(req.session.subject)
+      })
+      api.post('/terminals',restricted,async req=>{
+       authorize(req,'owner')
+       if(!req.body||Object.keys(req.body).some(key=>!['release','label','authorizedUntil'].includes(key))||
+          !validText(req.body.label)||typeof req.body.release!=='string')fail(400,'请指定有效作品发布、终端名称和授权期限')
+       const code=random()
+       return {...store.createTerminal(req.body.release,req.session.subject,req.body.label,req.body.authorizedUntil,hash(code)),code}
+      })
+      api.put('/terminals/:id/authorization',restricted,async req=>{
+       authorize(req,'owner')
+       if(Object.keys(req.body??{}).some(key=>key!=='authorizedUntil'))fail(400,'仅可调整授权截止时间')
+       const result=store.renewTerminal(req.params.id,req.session.subject,req.body?.authorizedUntil)
+       hub.close('terminal:'+req.params.id)
+       return result
+      })
+      api.delete('/terminals/:id',async req=>{
+       authorize(req,'owner')
+       const result=store.revokeTerminal(req.params.id,req.session.subject)
+       disconnectTerminal(req.params.id)
+       return result
+      })
       api.delete('/work-releases/:id',async req=>{
        authorize(req,'owner')
        const result=store.revokeWorkRelease(req.params.id,req.session.subject)
        hub.close(req.params.id)
+       for (const terminal of store.terminals(req.session.subject)) {
+         if (terminal.release === req.params.id) disconnectTerminal(terminal.id)
+       }
        return result
       })
       api.post('/templates/:key',restricted,async req=>{
@@ -436,7 +481,7 @@ export async function createApp(env = process.env) {
    res.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff'})
    hub.open(res.raw,id,scene,until)
   }
-  function workSse(res,id,until){
+  function workSse(res,id,until,streamId=id,isActive=store.isWorkReleaseActive){
    const {scene,permissions}=store.workReleaseTelemetryScene(id)
    res.hijack()
    res.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff'})
@@ -450,7 +495,7 @@ export async function createApp(env = process.env) {
      return false
     }
    }
-   hub.open(res.raw,id,scene,until,store.isWorkReleaseActive)
+   hub.open(res.raw,streamId,scene,until,isActive)
   }
   function active(id) {
     const release = store.release(id)
@@ -536,6 +581,60 @@ export async function createApp(env = process.env) {
     },
     { prefix: '/api/work-releases/:id' },
   )
+  // Only the renewal endpoint receives the persistent registration cookie.
+  const terminalCookie = { httpOnly:true, sameSite:'strict', secure:env.PUBLIC_ORIGIN?.startsWith('https:') ?? false }
+  const terminalPath = id => '/api/terminals/' + id
+  app.post('/api/terminals/:id/pair',restricted,async(req,res)=>{
+    const code=req.body?.code
+    if(typeof code!=='string'||code.length<20||code.length>128)fail(403,'配对码无效')
+    const credential=random()
+    const terminal=store.pairTerminal(req.params.id,hash(code),hash(credential))
+    res.setCookie('registration',credential,{
+      ...terminalCookie, path:terminalPath(terminal.id)+'/session', expires:new Date(terminal.expires),
+    })
+    return {ok:true}
+  })
+  app.post('/api/terminals/:id/session',async(req,res)=>{
+    const { id } = req.params
+    let terminal
+    try {
+      terminal = store.terminal(id)
+    } catch (error) {
+      if (error.publicCode && /^[a-f0-9-]{36}$/.test(id)) {
+        res.clearCookie('registration',{path:terminalPath(id)+'/session'})
+        res.clearCookie('terminal',{path:terminalPath(id)})
+      }
+      throw error
+    }
+    const credential = req.cookies.registration
+    if (!credential || !terminal.credentialDigest ||
+        !timingSafeEqual(Buffer.from(hash(credential)),Buffer.from(terminal.credentialDigest)))
+      fail(401,'请完成终端配对')
+    const serverTime = Date.now()
+    const authorizedUntil = Math.min(terminal.authorizedUntil,terminal.expires)
+    const until = Math.min(serverTime + terminalLeaseMs,authorizedUntil)
+    let token = req.cookies.terminal
+    const current = terminalSessions.get(hash(token || ''))
+    if (current?.id === id && current.until > serverTime) {
+      current.until = until
+    } else {
+      token = random()
+      terminalSessions.set(hash(token),{id,until})
+    }
+    res.setCookie('terminal',token,{...terminalCookie,path:terminalPath(id),maxAge:Math.ceil((until-serverTime)/1000)})
+    return { authorizedUntil, serverTime, sessionUntil:until }
+  })
+  await app.register(async api=>{
+    api.addHook('onRequest',async req=>{ req.terminal=authorizeTerminal(req,req.params.id) })
+    api.get('/manifest',async req=>store.workRelease(req.terminal.release).document)
+    api.get('/scene',async req=>store.workReleaseSceneView(req.terminal.release))
+    api.get('/models/:asset',async(req,res)=>model(store.workReleaseAsset(req.terminal.release,req.params.asset),res))
+    api.get('/stream',async(req,res)=>{
+      const {id,release,authorizedUntil,expires,session}=req.terminal
+      return workSse(res,release,Math.min(expires,authorizedUntil),'terminal:'+id,
+        () => session.until > Date.now() && store.isTerminalActive(id))
+    })
+  },{prefix:'/api/terminals/:id'})
   for (const [folder, prefix] of [
     ['studio', ''],
     ['legacy-room', '/legacy-room'],

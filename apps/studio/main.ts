@@ -17,6 +17,7 @@ const start=<T>(load:()=>Promise<T>,mount:(module:T)=>void)=>{
  void loadStartup(load,mount,showStartupFailure)
 }
 if (location.pathname==='/interview') start(()=>import('./InterviewDemo.vue'),m=>createApp(m.default).mount('#app'))
+else if (params.has('terminal')) start(()=>import('./Terminal.vue'),m=>createApp(m.default,{id:params.get('terminal')!}).mount('#app'))
 else if (route==='offline') start(()=>import('./Viewer.vue'),m=>createApp(m.default, { id: 'offline', offline: true }).mount('#app'))
 else if (route==='release') start(()=>import('./Viewer.vue'),m=>createApp(m.default, { id: id! }).mount('#app'))
 else if (route==='work') start(()=>import('./Viewer.vue'),m=>createApp(m.default, { id: workId!, work: true }).mount('#app'))

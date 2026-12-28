@@ -141,7 +141,7 @@ test('P1-04 008 审计迁移保留旧记录并默认 Owner', (t) => {
   store.audit('legacy.event', 'success', 'legacy')
   store.close()
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 13)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 14)
   const row = db.prepare('SELECT actor,ip_digest FROM audit_logs').get()
   assert.equal(row.actor, 'owner')
   assert.equal(row.ip_digest, '')

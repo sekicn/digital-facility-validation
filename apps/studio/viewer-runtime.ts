@@ -24,6 +24,7 @@ export function createViewerRuntime(options: {
   setTimeout: (callback: () => void, delay: number) => unknown
   clearTimeout: (handle: unknown) => void
   consumeToken?: () => void
+  onDisconnect?: () => void
   adapter?: {
     manifest: (id: string) => Promise<Manifest>
     stream: (prefix: string) => string
@@ -88,6 +89,10 @@ export function createViewerRuntime(options: {
       events.close()
       if (!current(expected) || events !== stream) return
       stream = undefined
+      if (options.onDisconnect) {
+        patch({ doc: undefined, values: {}, selected: '', message: '连接中断' })
+        return options.onDisconnect()
+      }
       const disconnected = disconnectReadings(state.values)
       patch({
         message: '连接中断，正在重试',
@@ -111,12 +116,13 @@ export function createViewerRuntime(options: {
     }
   }
 
-  async function open({ id, preview = false, offline = false, token = '', work = false }: {
+  async function open({ id, preview = false, offline = false, token = '', work = false, terminal = false }: {
     id: string
     preview?: boolean
     offline?: boolean
     token?: string
     work?: boolean
+    terminal?: boolean
   }) {
     if (disposed) return undefined
     const expected = ++generation
@@ -125,7 +131,7 @@ export function createViewerRuntime(options: {
     isOffline = offline
     state = { doc: undefined, values: {}, selected: '', message: offline ? '正在打开离线快照…' : '正在打开只读发布…' }
     emit()
-    const prefix = (work ? 'work-releases/' : preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(id) + '/'
+    const prefix = (terminal ? 'terminals/' : work ? 'work-releases/' : preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(id) + '/'
     if (offline) {
       try {
         const [manifestResponse, telemetryResponse] = await Promise.all([
@@ -154,7 +160,10 @@ export function createViewerRuntime(options: {
       patch({ doc, selected: firstSelection(doc) })
       subscribe(prefix, expected)
     } catch {
-      if (current(expected)) patch({ doc: undefined, values: {}, selected: '', message: '无法打开，请检查网络与分享权限' })
+      if (current(expected)) {
+        patch({ doc: undefined, values: {}, selected: '', message: '无法打开，请检查网络与分享权限' })
+        options.onDisconnect?.()
+      }
     }
     return expected
   }
@@ -174,6 +183,7 @@ export function createViewerRuntime(options: {
       disposed = true
       generation++
       stopStream()
+      state = { values: {}, selected: '', message: '' }
     },
   }
 }

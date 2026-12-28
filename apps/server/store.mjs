@@ -51,7 +51,7 @@ export function openStore(dir, endpoint) {
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000')
   const version = db.prepare('PRAGMA user_version').get().user_version
-  const schemaVersion = 13
+  const schemaVersion = 14
   if(version>schemaVersion)throw Error('数据库版本不兼容，请升级平台')
   for(let i=version+1;i<=schemaVersion;i++){
    db.exec(readFileSync(new URL('./migrations/'+String(i).padStart(3,'0')+'.sql',import.meta.url),'utf8'))
@@ -644,6 +644,54 @@ export function openStore(dir, endpoint) {
     if (result.changes !== 1) fail(404, '作品发布不存在')
     return { ok: true }
   }
+  function createTerminal(release, owner, label, until, pairDigest) {
+    const row = get('SELECT id,expires FROM work_releases WHERE id=? AND owner=? AND revoked=0 AND expires>?',release,owner,Date.now())
+    if(!row)fail(404,'作品发布不存在或已失效')
+    if(!Number.isSafeInteger(until)||until<=Date.now()||until>row.expires)fail(400,'终端授权截止时间需在发布有效期内')
+    const id = randomUUID()
+    const pairExpires = Math.min(Date.now()+300000,until)
+    run('INSERT INTO managed_terminals(id,release,owner,label,pair_digest,pair_expires,authorized_until,created) VALUES (?,?,?,?,?,?,?,?)',
+      id,release,owner,label,pairDigest,pairExpires,until,Date.now())
+    return {id,release,label,authorizedUntil:until,pairExpires}
+  }
+  function terminals(owner) {
+    return all('SELECT t.id,t.release,t.label,t.authorized_until AS authorizedUntil,t.revoked,t.credential_digest IS NOT NULL AS paired,t.pair_expires AS pairExpires FROM managed_terminals t WHERE t.owner=? ORDER BY t.created DESC',owner)
+  }
+  function terminal(id) {
+    const row=get(`SELECT t.id,t.release,t.authorized_until AS authorizedUntil,t.credential_digest AS credentialDigest,r.expires
+      FROM managed_terminals t JOIN work_releases r ON r.id=t.release
+      WHERE t.id=? AND t.revoked=0 AND r.revoked=0`,id)
+    if(!row)fail(403,'终端或发布已撤销')
+    if(Math.min(row.authorizedUntil,row.expires)<=Date.now())fail(410,'终端授权已到期')
+    return row
+  }
+  const activeTerminal = db.prepare(`SELECT 1 FROM managed_terminals t JOIN work_releases r ON r.id=t.release
+    WHERE t.id=? AND t.revoked=0 AND t.authorized_until>? AND t.credential_digest IS NOT NULL AND r.revoked=0 AND r.expires>?`)
+  function isTerminalActive(id) {
+    return !!activeTerminal.get(id,Date.now(),Date.now())
+  }
+  function pairTerminal(id, pairDigest, credentialDigest) {
+    const row=terminal(id)
+    const result=run(`UPDATE managed_terminals SET credential_digest=?,pair_digest=NULL,pair_expires=NULL
+      WHERE id=? AND pair_digest=? AND pair_expires>? AND credential_digest IS NULL AND revoked=0
+      AND release IN (SELECT id FROM work_releases WHERE revoked=0 AND expires>?)`,
+      credentialDigest,id,pairDigest,Date.now(),Date.now())
+    if(result.changes!==1)fail(403,'配对码无效或已使用')
+    return {id,expires:row.expires,authorizedUntil:row.authorizedUntil}
+  }
+  function renewTerminal(id,owner,until) {
+    if(!Number.isSafeInteger(until))fail(400,'请指定有效的授权截止时间')
+    const result=run(`UPDATE managed_terminals SET authorized_until=? WHERE id=? AND owner=? AND revoked=0
+      AND authorized_until>? AND authorized_until<? AND credential_digest IS NOT NULL
+      AND release IN (SELECT id FROM work_releases WHERE revoked=0 AND expires>=?)`,until,id,owner,Date.now(),until,until)
+    if(result.changes!==1)fail(400,'仅可为有效的已配对终端延长授权，且不能超过发布有效期')
+    return {authorizedUntil:until}
+  }
+  function revokeTerminal(id,owner) {
+    const result=run('UPDATE managed_terminals SET revoked=1,pair_digest=NULL,credential_digest=NULL WHERE id=? AND owner=? AND revoked=0',id,owner)
+    if(result.changes!==1)fail(404,'终端不存在或已撤销')
+    return {ok:true}
+  }
   function previewWork(workId, owner, expected) {
     if (!Number.isInteger(expected) || expected < 0) fail(400, '作品 revision 不匹配')
     const current = readWork(workId, owner)
@@ -893,6 +941,7 @@ export function openStore(dir, endpoint) {
   return {
     check,source,publicCards,
     createWork,listWorks,readWork,saveWork,publishWork,workHistory,restoreWork,workRelease,isWorkReleaseActive,revokeWorkRelease,previewWork,copyWork,
+    createTerminal,terminals,terminal,isTerminalActive,pairTerminal,renewTerminal,revokeTerminal,
     workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,workReleaseTelemetryScene,workReleaseEvent,createWorkOffline,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,

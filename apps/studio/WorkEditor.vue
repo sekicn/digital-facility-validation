@@ -11,6 +11,7 @@ import MultiChoice from './MultiChoice.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import WorkProperties from './WorkProperties.vue'
 import Viewer from './Viewer.vue'
+import TerminalManager from './TerminalManager.vue'
 import './work.css'
 
 const props = defineProps<{ scene: Scene; selected: string; owner: boolean; actor: string; initialWork?: string }>()
@@ -43,6 +44,7 @@ const releaseDialog = ref<HTMLDialogElement>()
 const audience = ref<string[]>([])
 const extras = ref<Record<string,string[]>>({})
 const historyDialog = ref<HTMLDialogElement>()
+const managedRelease = ref<Release>()
 type Release = { id:string; number:number; revision:number; expires:number; revoked:number; restorable:number }
 const releases = ref<Release[]>([])
 const publishedNumber = ref(0)
@@ -402,16 +404,18 @@ onBeforeUnmount(() => {
       <button class="primary" @click="compareDialog?.close();run(()=>save(false,remote?.revision))">用本地配置替换 r{{ remote?.revision }}</button>
     </div>
   </dialog>
-  <dialog class="app-dialog" ref="historyDialog" aria-label="发布记录">
+  <dialog class="app-dialog" ref="historyDialog" aria-label="发布记录" @close="managedRelease=undefined">
     <h2>发布记录</h2>
     <p v-if="!releases.length">此作品尚未发布</p>
     <div v-for="release in releases" :key="release.id" class="work-history">
       <strong>R{{ release.number }} · 草稿 r{{ release.revision }}</strong>
       <span>{{ release.revoked ? '已撤销' : release.expires <= Date.now() ? '已过期' : '有效' }}</span>
+      <button v-if="owner && !release.revoked && release.expires>Date.now()" @click="managedRelease=release">受管终端</button>
       <button v-if="release.restorable" @click="run(()=>restore(release))">恢复 R{{ release.number }}</button>
       <small v-else>旧版本无草稿快照</small>
     </div>
     <button @click="historyDialog?.close()">关闭</button>
+    <TerminalManager v-if="managedRelease" :release="managedRelease" @close="managedRelease=undefined"/>
   </dialog>
   <dialog class="app-dialog" ref="releaseDialog" @cancel="busy && $event.preventDefault()" @close="link='';error=''">
     <h2>发布作品 · r{{ documentState.revision }}</h2>
