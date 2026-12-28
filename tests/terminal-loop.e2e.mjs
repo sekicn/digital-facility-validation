@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
 import sharp from 'sharp'
 import { browserTest } from './browser.mjs'
+import { terminalPage, assertRestart, dumpTerminalPages } from './terminal-browser.mjs'
 import { loopFixture } from './terminal-loop-fixture.mjs'
 
 async function shot(page, name) {
@@ -59,6 +60,15 @@ async function configure(t, { base, key, scene }) {
 }
 
 test('G3-2 terminal loops immutable cameras, yields to interaction, recovers and clears with B07', { timeout: 200000 }, async t => {
+  const profile = mkdtempSync(join(tmpdir(), 'g32-chrome-'))
+  const errors = []
+  let context, page
+  t.after(async () => {
+    if (context && (!t.passed || errors.length)) await dumpTerminalPages(t, context)
+    await context?.close()
+    rmSync(profile, { recursive: true, force: true })
+    assert.deepEqual(errors, [])
+  })
   const fixture = await loopFixture(t)
   const { base, bookmarks, issue, manage, streams, saveBookmarks, publishLoop } = fixture
   const { work, release } = await configure(t, fixture)
@@ -67,29 +77,24 @@ test('G3-2 terminal loops immutable cameras, yields to interaction, recovers and
   await saveBookmarks([])
   const missing = await publishLoop(work.id, work.document.revision)
 
-  const profile = mkdtempSync(join(tmpdir(), 'g32-chrome-'))
-  const errors = []
-  let context, page
-  t.after(async () => {
-    await context?.close()
-    rmSync(profile, { recursive: true, force: true })
-    assert.deepEqual(errors, [])
-  })
-  async function launch(reducedMotion) {
+  async function launch(reducedMotion, restartUrl) {
     context = await chromium.launchPersistentContext(profile, {
       executablePath: process.env.CHROME_BIN || 'google-chrome',
       headless: true, viewport: { width: 1920, height: 1080 }, reducedMotion,
       args: ['--enable-unsafe-swiftshader'],
     })
-    page = context.pages()[0]
+    page = await terminalPage(t, context, restartUrl)
     page.setDefaultTimeout(20000)
     page.on('pageerror', e => errors.push(e.message))
-    await page.addInitScript(() => {
+    function observeTransitions() {
       window.transitions = 0
       new MutationObserver(() => {
         if (document.querySelector('.terminal-playback[data-playback=moving]')) window.transitions++
       }).observe(document, { attributes: true, subtree: true, attributeFilter: ['data-playback'] })
-    })
+    }
+    await page.addInitScript(observeTransitions)
+    // Init scripts only run on future navigations, not an already restored document.
+    if (restartUrl && page.url() === restartUrl) await page.evaluate(observeTransitions)
     t.diagnostic('Chrome ' + context.browser().version() + ' reducedMotion=' + reducedMotion)
   }
   async function pair(version, until = Date.now() + 150000) {
@@ -165,10 +170,12 @@ test('G3-2 terminal loops immutable cameras, yields to interaction, recovers and
   await station(1)
   await station(2, '09-reloaded')
   await context.close()
-  await launch('reduce')
-  await page.goto(base + '/?terminal=' + registration.id)
+  const restartUrl = base + '/?terminal=' + registration.id
+  await launch('reduce', restartUrl)
+  if (page.url() !== restartUrl) await page.goto(restartUrl)
   await station(1)
   await station(2, '10-restarted')
+  assertRestart(t, context, restartUrl, streams)
   assert.equal(await page.evaluate(() => window.transitions), 0)
   const active = [...streams][0]
   await manage('DELETE', 'terminals/' + registration.id)

@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
 import { terminalFixture } from './terminal-fixture.mjs'
 import { browserTest } from './browser.mjs'
+import { terminalPage, assertRestart, dumpTerminalPages } from './terminal-browser.mjs'
 
 test('B07 owner manages a terminal from the selected release in publication history', async t => {
   const {base,key,scene,release,manage} = await terminalFixture(t)
@@ -48,23 +49,24 @@ test('B07 owner manages a terminal from the selected release in publication hist
 })
 
 test('B07 persistent Chrome profile: pair, renew, recover, restart, revoke, expire offline', {timeout:120000}, async t => {
-  const {base,upstream,issue,manage,streams} = await terminalFixture(t)
   const profile = mkdtempSync(join(tmpdir(),'b07-chrome-'))
   const evidence = process.env.TERMINAL_EVIDENCE
   const errors = []
   let context, page
   t.after(async () => {
+    if (context && (!t.passed || errors.length)) await dumpTerminalPages(t, context)
     await context?.close()
     rmSync(profile,{force:true,recursive:true})
     assert.deepEqual(errors,[])
   })
-  async function launch() {
+  const {base,upstream,issue,manage,streams} = await terminalFixture(t)
+  async function launch(restartUrl) {
     context = await chromium.launchPersistentContext(profile,{
       executablePath:process.env.CHROME_BIN || 'google-chrome',
       headless:true, viewport:{width:1920,height:1080}, reducedMotion:'reduce',
       args:['--enable-unsafe-swiftshader'],
     })
-    page = context.pages()[0]
+    page = await terminalPage(t, context, restartUrl)
     page.setDefaultTimeout(16000)
     page.on('pageerror', e => errors.push(e.message))
     t.diagnostic('Chrome '+context.browser().version())
@@ -139,9 +141,11 @@ test('B07 persistent Chrome profile: pair, renew, recover, restart, revoke, expi
   await live('27.6')
   await shot('06-reloaded')
   await context.close()
-  await launch()
-  await page.goto(base+'/?terminal='+registration.id)
+  const restartUrl = base+'/?terminal='+registration.id
+  await launch(restartUrl)
+  if (page.url() !== restartUrl) await page.goto(restartUrl)
   await live('27.6')
+  assertRestart(t, context, restartUrl, streams)
   await shot('07-restarted')
   const active = [...streams][0]
   const started = Date.now()
