@@ -657,6 +657,7 @@ onBeforeUnmount(() => {
     </form>
   </div>
   <WorkStage v-else-if="layoutPage" :page="layoutPage" :doc="doc" :values="values" :selected="selected"
+    :terminal-status="terminal ? message : undefined"
     :terminal-loop="terminal ? doc.terminalLoop : undefined"
     :editing="editing" :widget-id="widgetId" :bindings="bindings" :prefix="'/api/' + prefix + 'models/'"
     @select="runtime.select($event)" @choose="emit('choose',$event)" @move="(id,frame)=>emit('moveWidget',id,frame)"/>
@@ -965,3 +966,15 @@ onBeforeUnmount(() => {
     </dialog>
   </div>
 </template>
+<style scoped>
+@media (max-width: 950px) {
+  .dcim-main.viewer .dcim-events {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .dcim-main.viewer .dcim-event-list {
+    width: 100%;
+    flex: none;
+  }
+}
+</style>

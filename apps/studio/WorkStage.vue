@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { GripHorizontal, X } from 'lucide-vue-next'
+import { Box, ChevronDown, GripHorizontal, X } from 'lucide-vue-next'
 import { activePage, design, position, type Frame, type ProjectPage, type ProjectWidget } from '../../packages/project-contract'
 import type { Manifest, Model, Scene } from '../../packages/scene-contract'
 import { labels, type Readings } from '../../packages/data-contract'
@@ -10,12 +10,14 @@ import type { ProjectPublicManifest } from '../../packages/project-contract'
 import { moveFrame, titleOf } from './work-layout'
 import { createViewerQuery, formatViewerValue, viewerStatusLabel } from './viewer-query'
 import { isLiveMetric, metricFields } from './metric-layer'
+import { formatLedgerTime, ledgerReadingValue } from './device-ledger'
 import './work.css'
 
 const props = defineProps<{
   page: ProjectPage; doc: Manifest; values: Readings; selected: string; prefix: string
   editing: boolean; widgetId?: string; bindings?: Record<string,string>
   terminalLoop?: ProjectPublicManifest['terminalLoop']
+  terminalStatus?: string
 }>()
 const emit = defineEmits<{ choose: [id:string]; select: [id:string]; move: [id:string,box:Frame] }>()
 const host = ref<HTMLElement>()
@@ -24,10 +26,39 @@ const canvas = ref<InstanceType<typeof Canvas>>()
 const scale = ref(1)
 const active = computed(() => activePage(props.page))
 const frames = computed(() => active.value.widgets.filter(w => w.frame))
+const terminal = computed(() => props.terminalStatus !== undefined)
+const narrow = ref(terminal.value && window.innerWidth <= 768)
+const showScene = ref(false)
+const expanded = ref('')
+const degraded = computed(() => terminal.value && !!canvas.value && canvas.value.renderState !== 'ready')
+const stacked = computed(() => narrow.value || degraded.value)
+const visibleFrames = computed(() => stacked.value
+  ? frames.value.filter(widget => widget.sceneRef && (!narrow.value || showScene.value))
+  : frames.value)
 const query = computed(() => createViewerQuery(props.doc))
 const triggered = ref('')
 const popup = ref<{id:string; node:string; left:number; top:number}>()
 const dialog = computed(() => active.value.widgets.find(w => w.id === popup.value?.id))
+// Pin projections and frame positions are both in unscaled viewport pixels.
+const tagLayout = computed(() => {
+  if (!terminal.value) return
+  const scene = frames.value.find(widget => widget.sceneRef)
+  if (!scene?.frame) return
+  const origin = position(scene.frame)
+  const obstacles = frames.value.filter(widget => !widget.sceneRef).map(widget => {
+    const frame = widget.frame!
+    return { ...position(frame), width: frame.width, height: frame.height }
+  })
+  if (popup.value) obstacles.push({ ...popup.value, width: 472, height: 448 })
+  return {
+    compact: narrow.value,
+    top: scene.title && !narrow.value ? 88 : 0,
+    bottom: props.terminalLoop ? (narrow.value ? 56 : 100) : 0,
+    obstacles: narrow.value ? [] : obstacles.map(box => ({
+      ...box, left: box.left - origin.left, top: box.top - origin.top,
+    })),
+  }
+})
 const readings = computed(() => Object.fromEntries(query.value.sceneObjects.map(node =>
   [node.id, query.value.readingFor(node, props.values)])))
 const captions = computed(() => Object.fromEntries(query.value.sceneObjects.map(node => {
@@ -40,6 +71,21 @@ function device(node: Model) {
   return key && (props.bindings ? props.bindings[key] : key)
 }
 const devices = computed(() => query.value.sceneObjects.filter(node => device(node)))
+const terminalRows = computed(() => {
+  const seen = new Set<string>()
+  return devices.value.flatMap(node => {
+    const id = device(node)!
+    const card = query.value.cardFor(node)
+    if (!card || seen.has(id)) return []
+    seen.add(id)
+    const reading = readings.value[node.id]
+    return [{ node, reading, fields: metricFields(card, reading) }]
+  })
+})
+function toggleDevice(id: string) {
+  expanded.value = expanded.value === id ? '' : id
+  if (expanded.value) emit('select', id)
+}
 function byDevice(id: string) { return devices.value.find(node => device(node) === id) }
 function nodes(widget: ProjectWidget) {
   if (widget.deviceRefs) return devices.value.filter(node => widget.deviceRefs!.includes(device(node)!))
@@ -83,6 +129,11 @@ function empty(widget: ProjectWidget) {
 
 function dispatch(widget: ProjectWidget, event: string, id: string, pointer?: MouseEvent) {
   if (!id) return
+  if (stacked.value) {
+    expanded.value = id
+    emit('select', id)
+    return
+  }
   triggered.value = id
   for (const rule of active.value.rules.filter(rule => rule.on === widget.id + '.' + event)) {
     for (const step of rule.do) {
@@ -113,6 +164,7 @@ watch(() => props.editing, editing => {
   }
 })
 watch(() => props.page, () => { popup.value = undefined })
+watch(stacked, () => { popup.value = undefined })
 function escape(event: KeyboardEvent) {
   if (event.key === 'Escape' && popup.value) {
     event.preventDefault()
@@ -120,6 +172,7 @@ function escape(event: KeyboardEvent) {
   }
 }
 const observer = new ResizeObserver(([{contentRect}]) => {
+  narrow.value = terminal.value && contentRect.width <= 768
   scale.value = Math.min(contentRect.width / design.width, contentRect.height / design.height)
 })
 onMounted(() => {
@@ -155,17 +208,25 @@ function style(widget: ProjectWidget) {
 }
 </script>
 <template>
-  <div class="work-host" ref="host" :data-scale="scale" :data-selected="selected">
-    <div class="work-board dcim-main" ref="board" :style="{transform:'translate(-50%, -50%) scale('+scale+')'}">
-      <div v-for="widget in frames" :key="widget.id" class="work-widget" :style="style(widget)"
+  <div class="work-host" ref="host" :data-scale="scale" :data-selected="selected"
+    :class="{'terminal-stage':terminal, 'terminal-stack':stacked, 'terminal-degraded':degraded}">
+    <div class="work-board dcim-main" ref="board" :style="stacked ? {} : {transform:'translate(-50%, -50%) scale('+scale+')'}">
+      <div v-if="stacked" class="terminal-heading">
+        <div>受管终端 · 只读 <span role="status">{{ terminalStatus }}</span></div>
+        <button v-if="narrow && frames.some(w => w.sceneRef)" :aria-expanded="showScene" @click="showScene = !showScene">
+          <Box/>{{ showScene ? '收起' : '开启' }} 3D
+        </button>
+      </div>
+      <div v-for="widget in visibleFrames" :key="widget.id" class="work-widget" :style="stacked ? {} : style(widget)"
         :class="{chosen:editing && widget.id===widgetId, quiet:widget.surface==='quiet', space:widget.sceneRef}"
         :data-widget="widget.id" @pointerdown.capture="editing && emit('choose',widget.id)">
         <Canvas v-if="widget.sceneRef" :ref="el=>canvas=el as InstanceType<typeof Canvas> | undefined" :nodes="query.visibleNodes" :selected="selected"
+          :terminal-layout="tagLayout"
           :camera="doc.defaultCamera" :environment="doc.environment" :prefix="prefix" :readings="readings" :captions="captions"
           presentation story-active @pick="id=>dispatch(widget,'tap',id)" @double-pick="(id,e)=>dispatch(widget,'doubleTap',id,e)"/>
-        <TerminalPlayback v-if="widget.sceneRef && terminalLoop && canvas && (canvas.assetState === 'ready' || canvas.assetState === 'partial')"
+        <TerminalPlayback v-if="widget.sceneRef && terminalLoop && canvas && !degraded && (canvas.assetState === 'ready' || canvas.assetState === 'partial')"
           :stations="terminalLoop" :canvas="canvas"/>
-        <div v-if="editing || !widget.sceneRef || widget.title" class="work-caption" :class="{draggable:editing}"
+        <div v-if="!stacked && (editing || !widget.sceneRef || widget.title)" class="work-caption" :class="{draggable:editing}"
           @pointerdown="editing && start($event,widget)" @pointermove="move($event,widget)" @pointerup="finish"
           @pointercancel="drag=undefined">
           {{ titleOf(widget) }} <GripHorizontal v-if="editing"/>
@@ -185,6 +246,26 @@ function style(widget: ProjectWidget) {
           </div>
         </template>
       </div>
+      <section v-if="stacked" class="terminal-devices" aria-label="已授权设备">
+        <h2>已授权设备 <span>{{ terminalRows.length }} 台</span></h2>
+        <p v-if="!terminalRows.length">暂无已授权设备</p>
+        <article v-for="{node,reading,fields} in terminalRows" :key="node.id"
+          :data-quality="reading.quality" :data-status="reading.status">
+          <button :aria-expanded="expanded === node.id" :aria-controls="'details-'+node.id" @click="toggleDevice(node.id)">
+            <b>{{ node.name }}</b><ChevronDown/>
+            <span>{{ fields[0].label }} · {{ labels[reading.quality] }} · {{ viewerStatusLabel(reading) }}</span>
+            <strong>{{ ledgerReadingValue(reading,fields[0].unit,fields[0].precision) }}</strong>
+          </button>
+          <dl v-show="expanded === node.id" :id="'details-'+node.id">
+            <dt>接收时间</dt><dd>{{ formatLedgerTime(reading.receivedAt) }}</dd>
+            <template v-if="reading.reason"><dt>读数说明</dt><dd>{{ reading.reason }}</dd></template>
+            <template v-for="(field,i) in fields.slice(1)" :key="i">
+              <dt>{{ field.label }}</dt>
+              <dd>{{ ledgerReadingValue(field.reading,field.unit,field.precision) }} · {{ labels[field.reading.quality] }} · {{ viewerStatusLabel(field.reading) }}</dd>
+            </template>
+          </dl>
+        </article>
+      </section>
       <div v-if="popup && dialog" class="work-widget work-popup" role="dialog" :aria-label="titleOf(dialog)"
         :class="{quiet:dialog.surface==='quiet'}" :style="{left:popup.left+'px',top:popup.top+'px'}">
         <div class="work-caption">{{ titleOf(dialog) }}<button aria-label="关闭详情" @click="popup=undefined"><X/></button></div>

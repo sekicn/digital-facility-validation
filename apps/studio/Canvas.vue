@@ -44,6 +44,10 @@ const props = defineProps<{
   layerColors?: Record<string, string>
   hoverId?: string
   storyActive?:boolean
+  terminalLayout?: {
+    compact: boolean; top: number; bottom: number
+    obstacles: { left: number; top: number; width: number; height: number }[]
+  }
 }>()
 const emit = defineEmits<{
   pick: [id: string, additive?: boolean]
@@ -94,6 +98,41 @@ const reduceMotion = ref(motionQuery.matches)
 const cruise = ref(false)
 const diagnostics = ref(false)
 const pins = shallowRef(new Map<string, [number, number]>())
+type Callout = { node: Model; x: number; y: number; below: boolean; style?: Record<string,string> }
+
+function terminalTags(nodes: Model[], layout: NonNullable<typeof props.terminalLayout>) {
+  const width = host.value?.clientWidth ?? 0
+  const height = host.value?.clientHeight ?? 0
+  const w = layout.compact ? 150 : 248
+  const h = layout.compact ? 58 : 86
+  const margin = 10
+  const blocked = [...layout.obstacles]
+  const tags: Callout[] = []
+  for (const node of nodes) {
+    const [x, y] = pins.value.get(node.id)!
+    // Prefer the pin, then the closest free edge. Hide distant or unsafe labels.
+    const offsets = [x - w/2, margin, width - margin - w]
+    for (const box of blocked) offsets.push(box.left - margin - w, box.left + box.width + margin)
+    offsets.sort((a,b) => Math.abs(a + w/2 - x) - Math.abs(b + w/2 - x))
+    for (const left of offsets) {
+      const dx = x - left - w/2
+      if (left < margin || left + w > width - margin || Math.abs(dx) > w) continue
+      const top = [y - h - 21, y + 21].find(t =>
+        t >= layout.top + margin && t + h <= height - layout.bottom - margin &&
+        !blocked.some(box => left < box.left + box.width + margin && left + w + margin > box.left &&
+          t < box.top + box.height + margin && t + h + margin > box.top))
+      if (top === undefined) continue
+      const below = top > y
+      tags.push({node, x: left + w/2, y, below, style: {
+        width: w + 'px', height: h + 'px', '--leader-angle': Math.atan((below ? -dx : dx) / 21) + 'rad',
+      }})
+      blocked.push({left, top, width:w, height:h})
+      break
+    }
+    if (tags.length === 5) break
+  }
+  return tags
+}
 const callouts = computed(() => {
   const readings = props.readings ?? {}
   const priority = (node: Model) => {
@@ -103,6 +142,11 @@ const callouts = computed(() => {
     if (value?.status === 'warning') return 2
     return value?.quality === 'live' ? 3 : 4
   }
+  const candidates = props.nodes.filter(node =>
+    pins.value.has(node.id) && node.kind !== 'group' && (!props.layerColors || readings[node.id]) &&
+    (node.id === props.selected || node.kind === 'hotspot' || readings[node.id]?.quality !== 'unmapped')
+  ).sort((a,b) => priority(a) - priority(b))
+  if (props.terminalLayout) return terminalTags(candidates, props.terminalLayout)
   const width = host.value?.clientWidth ?? 0
   const gap = Math.min(230, Math.max(112, width * .075))
   const hostBox = host.value?.getBoundingClientRect()
@@ -114,12 +158,8 @@ const callouts = computed(() => {
   // Compare projected label centres, since the toolbar can flip a label below its pin.
   const labelHeight = gap * .58
   const labelCentre = (y: number, below: boolean) => y + (below ? 1 : -1) * (21 + labelHeight / 2)
-  const result: {node: Model; x:number; y:number; below:boolean}[] = []
-  const candidates = props.nodes.filter(node =>
-    pins.value.has(node.id) && node.kind !== 'group' && (!props.layerColors || readings[node.id]) &&
-    (node.id === props.selected || node.kind === 'hotspot' || readings[node.id]?.quality !== 'unmapped')
-  )
-  for (const node of candidates.sort((a,b) => priority(a) - priority(b))) {
+  const result: Callout[] = []
+  for (const node of candidates) {
     const [x, y] = pins.value.get(node.id)!
     if (x < gap/2 || x > width-gap/2) continue
     let below = y < topGuard
@@ -296,7 +336,7 @@ onMounted(async () => {
       sync()
     }
   } catch {
-    fail('三维初始化失败，画布工具不可用，请使用对象列表和数值属性。')
+    fail(props.terminalLayout ? '三维初始化失败，仍可查看已授权设备和读数。' : '三维初始化失败，画布工具不可用，请使用对象列表和数值属性。')
   }
 })
 onBeforeUnmount(() => {
@@ -425,7 +465,7 @@ function locate(id: string) {
   engine?.focus(id)
 }
 defineExpose({
-  assetState, focus, locate, standardView, stopCruise, currentCamera,
+  assetState, renderState, focus, locate, standardView, stopCruise, currentCamera,
   fit: () => engine?.fit(),
   applyView: (state: Scene['defaultCamera']) => engine?.applyCamera(state),
 })
@@ -443,8 +483,8 @@ defineExpose({
     <div class="render" ref="host" @pointermove="hoverModel" @pointerleave="clearHover" @pointerdown="stopCruise" @wheel.passive="stopCruise"
       @dblclick="emit('doublePick',engine?.objectAt($event) || '',$event)" />
     <template v-if="presentation && !problem">
-      <button v-for="{node,x,y,below} of callouts" :key="node.id"
-        class="model-tag" :class="{below, 'layer-hover': hoverId===node.id}" :style="{left:x+'px',top:y+'px','--signal':layerColors?.[node.id]}"
+      <button v-for="{node,x,y,below,style} of callouts" :key="node.id"
+        class="model-tag" :class="{below, 'layer-hover': hoverId===node.id}" :style="{left:x+'px',top:y+'px','--signal':layerColors?.[node.id],...style}"
         @pointerenter="$event.pointerType === 'mouse' && layerColors && emit('hover', node.id)" @pointerleave="clearHover" :aria-pressed="selected===node.id"
         :data-status="readings?.[node.id]?.status" :data-quality="readings?.[node.id]?.quality"
         @dblclick="emit('doublePick',node.id,$event)" @click="stopCruise();emit('pick',node.id)">
@@ -474,10 +514,10 @@ defineExpose({
         <div class="standard-view-menu">
           <Choice compact label="观察范围" v-model="viewScope" :options="viewScopes" />
           <div class="standard-view-actions" role="group" aria-label="标准投影方向">
-            <button type="button" title="+Y 顶视" @click="standardView('top')">顶视</button>
-            <button type="button" title="+Z 正视" @click="standardView('front')">正视</button>
-            <button type="button" title="+X 侧视" @click="standardView('side')">侧视</button>
-            <button type="button" title="等轴斜俯视" @click="standardView('iso')">斜俯视</button>
+            <button type="button" title="+Y 顶视" :disabled="!!problem" @click="standardView('top')">顶视</button>
+            <button type="button" title="+Z 正视" :disabled="!!problem" @click="standardView('front')">正视</button>
+            <button type="button" title="+X 侧视" :disabled="!!problem" @click="standardView('side')">侧视</button>
+            <button type="button" title="等轴斜俯视" :disabled="!!problem" @click="standardView('iso')">斜俯视</button>
           </div>
           <small>保持透视投影与 Y 向上，仅临时观察，不修改默认视角或书签。</small>
         </div>
