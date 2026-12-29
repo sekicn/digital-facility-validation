@@ -94,9 +94,11 @@ export function createViewerRuntime(options: {
         return options.onDisconnect()
       }
       const disconnected = disconnectReadings(state.values)
+      const ids = state.doc && 'multiScene' in state.doc ? Object.keys(state.doc.cards) :
+        (state.doc?.nodes ?? []).map(node => node.id)
       patch({
         message: '连接中断，正在重试',
-        values: Object.fromEntries((state.doc?.nodes ?? []).map(node => [node.id, disconnected[node.id] ?? unavailable('offline')])),
+        values: Object.fromEntries(ids.map(id => [id, disconnected[id] ?? unavailable('offline')])),
       })
       try {
         const response = await options.fetch('/api/' + prefix + 'manifest')

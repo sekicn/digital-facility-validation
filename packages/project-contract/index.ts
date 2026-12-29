@@ -83,12 +83,20 @@ export interface ProjectPage {
   rules: ProjectRule[]
 }
 
+export interface DeviceLocation {
+  deviceRef: string
+  sceneRef: string
+  nodeRef: string
+  bookmarkId?: string
+}
+
 export interface ProjectDocument {
   projectSchema: 1
   revision?: number
   modules: ProjectModule[]
   page: ProjectPage
   additionalPages?: ProjectPage[]
+  multiScene?: { locations: DeviceLocation[] }
   siteTemplate?: {
     bookmarks: NonNullable<Scene['cameraBookmarks']>
     bindings: { deviceRef: string; fields: string[] }[]
@@ -99,16 +107,43 @@ export interface PublicPage extends ProjectPage {
   initialCamera?: Scene['defaultCamera']
 }
 
+export interface PublicLocation extends Omit<DeviceLocation, 'bookmarkId'> {
+  camera?: Scene['defaultCamera']
+}
+
 export interface ProjectPublicManifest {
   projectSchema: 1
   terminalLoop?: (TerminalStation | null)[]
   modules: ProjectModule[]
   page: PublicPage
   additionalPages?: PublicPage[]
+  multiScene?: { locations: PublicLocation[] }
 }
 
 export function projectPages(document: ProjectDocument) {
   return [document.page, ...(document.additionalPages ?? [])]
+}
+
+export function pageScene(page: ProjectPage) {
+  return page.widgets.find(widget => widget.sceneRef)?.sceneRef ?? ''
+}
+
+export function projectScenes(document: ProjectDocument) {
+  return [...new Set(projectPages(document).map(pageScene).filter(Boolean))]
+}
+
+// The caller supplies the visibility-filtered scene, including inherited bindings.
+export function deviceModels(scene: Scene, device: string) {
+  const bindings = new Set(scene.bindings.filter(b => b.deviceInstanceId === device).map(b => b.id))
+  const parents = new Map(scene.nodes.map(node => [node.id, node.bindingId]))
+  return scene.nodes.filter(node => {
+    const binding = node.bindingId ?? (node.inherit && node.parentId && parents.get(node.parentId))
+    return node.assetVersionId && binding && bindings.has(binding)
+  })
+}
+
+export function publicNodeId(scene: string, device: string, index: number) {
+  return scene + '/' + device + '/' + (index + 1)
 }
 
 export function selectReleasePages(document: ProjectDocument, entryPageId: unknown, pageIds: unknown): ProjectDocument {
@@ -119,12 +154,18 @@ export function selectReleasePages(document: ProjectDocument, entryPageId: unkno
       new Set(pageIds).size !== pageIds.length || pageIds.some(id => !pages.some(page => page.id === id)))
     fail('发布页面', '请勾选有效页面并从中选择一个入口页')
   const additional = pages.filter(page => page !== entry && pageIds.includes(page.id))
-  return { ...document, page: entry, additionalPages: additional.length ? additional : undefined }
+  const selected = { ...document, page: entry, additionalPages: additional.length ? additional : undefined }
+  if (document.multiScene) {
+    const scenes = projectScenes(selected)
+    selected.multiScene = { locations: document.multiScene.locations.filter(item => scenes.includes(item.sceneRef)) }
+  }
+  return selected
 }
 
 export interface ProjectAccess {
   scenes: Record<string, string>
   devices: Record<string, string>
+  sources?: Map<string, Scene>
 }
 
 export const projectComponentRegistry = {
@@ -218,7 +259,7 @@ function checkFrame(value: unknown, path: string) {
 }
 
 function validateProject(input: unknown) {
-  const root = record(input, ['projectSchema', 'revision', 'modules', 'page', 'additionalPages', 'siteTemplate'], 'project')
+  const root = record(input, ['projectSchema', 'revision', 'modules', 'page', 'additionalPages', 'multiScene', 'siteTemplate'], 'project')
   if (root.projectSchema !== 1) fail('project.projectSchema', '仅支持 1')
   if (root.revision !== undefined && (!Number.isInteger(root.revision) || (root.revision as number) < 0))
     fail('project.revision', '必须是非负整数')
@@ -237,7 +278,23 @@ function validateProject(input: unknown) {
   })]
   if (new Set(pages.map(item => item.id)).size !== pages.length) fail('页面', '页面 ID 重复')
   const scene = page.widgets.find(widget => widget.sceneRef)?.sceneRef
-  if (others.length && (!scene || pages.some(item => !item.widgets.some(widget => widget.sceneRef === scene))))
+  if (root.multiScene !== undefined) {
+    if (root.siteTemplate) fail('多场景', '跨站模板暂不支持多场景')
+    const refs = new Set(pages.map(pageScene))
+    if (refs.has('')) fail('多场景', '每页必须选择场景')
+    const navigation = record(root.multiScene, ['locations'], '多场景')
+    const devices = new Set<string>()
+    for (const value of list(navigation.locations, '设备定位', 256)) {
+      const location = record(value, ['sceneRef','deviceRef','nodeRef','bookmarkId'], '设备定位')
+      if (!refs.has(id(location.sceneRef, '定位场景'))) fail('设备定位', '定位场景必须有对应页面')
+      const device = id(location.deviceRef, '定位设备')
+      if (devices.has(device)) fail('设备定位', '每台设备只能配置一个首选位置')
+      devices.add(device)
+      id(location.nodeRef, '定位节点')
+      if (location.bookmarkId !== undefined && !bookmarkPattern.test(id(location.bookmarkId, '定位书签')))
+        fail('设备定位', '书签 ID 无效')
+    }
+  } else if (others.length && (!scene || pages.some(item => !item.widgets.some(widget => widget.sceneRef === scene))))
     fail('页面', '同一作品每页必须引用同一个三维场景')
   if (root.siteTemplate !== undefined) {
     if (!page.template) fail('跨站作品', '缺少布局模板')
@@ -403,21 +460,54 @@ export function checkProjectResources(document: ProjectDocument, access: Project
     access = { ...access, devices }
   }
   parseProjectDocument(document)
+  if (document.multiScene) projectLocations(document, access, true)
   for (const page of projectPages(document)) {
+    let local = access
+    if (document.multiScene) {
+      const source = access.sources?.get(pageScene(page))
+      if (!source) fail('多场景', '场景不可用')
+      initialCamera(page, source.cameraBookmarks)
+      const allowed = new Set(source.bindings.map(binding => binding.deviceInstanceId))
+      local = { ...access, devices: Object.fromEntries(Object.entries(access.devices).filter(([id]) => allowed.has(id))) }
+    }
     compilePage({ ...page, initialBookmarkId: undefined, suspended: undefined,
-      rules: page.rules.map(rule => ({ ...rule, disabled: false })) }, access)
+      rules: page.rules.map(rule => ({ ...rule, disabled: false })) }, local)
   }
+}
+
+function projectLocations(document: ProjectDocument, access?: ProjectAccess, authoring = false) {
+  const locations: PublicLocation[] = []
+  for (const item of document.multiScene!.locations) {
+    const source = access?.sources?.get(item.sceneRef)
+    if (!source || !access || !Object.hasOwn(access.scenes, item.sceneRef)) fail('设备定位', '场景未获授权')
+    if (!Object.hasOwn(access.devices, item.deviceRef)) {
+      if (authoring) fail('设备定位', '设备未获授权')
+      continue
+    }
+    const index = deviceModels(source, item.deviceRef).findIndex(node => node.id === item.nodeRef)
+    if (index < 0) fail('设备定位', '模型节点与设备主键不匹配')
+    const sceneRef = access.scenes[item.sceneRef]
+    const deviceRef = access.devices[item.deviceRef]
+    const camera = source.cameraBookmarks?.find(bookmark => bookmark.id === item.bookmarkId)
+    if (item.bookmarkId && !camera) fail('设备定位', '场景书签已失效')
+    locations.push({ sceneRef, deviceRef, nodeRef:publicNodeId(sceneRef, deviceRef, index),
+      ...(camera && { camera:{ eye:camera.eye, target:camera.target } }) })
+  }
+  return { locations }
 }
 
 export function compileProject(input: unknown, access?: ProjectAccess, bookmarks?: Scene['cameraBookmarks']): ProjectPublicManifest {
   const { document } = validateProject(input)
   const pages = projectPages(document)
+  const compile = (page: ProjectPage) => compilePage(page, access,
+    document.multiScene ? access?.sources?.get(pageScene(page))?.cameraBookmarks : bookmarks)
   return {
     projectSchema: 1,
-    ...(document.page.terminalLoop?.enabled && { terminalLoop: projectStations(document.page.terminalLoop, bookmarks) }),
+    ...(document.multiScene && { multiScene: projectLocations(document, access) }),
+    ...(!document.multiScene && document.page.terminalLoop?.enabled && { terminalLoop: projectStations(document.page.terminalLoop, bookmarks) }),
     modules: document.modules.filter(module => pages.some(page => !page.suspended?.includes(module))),
-    page: compilePage(document.page, access, bookmarks),
-    ...(document.additionalPages && { additionalPages: document.additionalPages.map(page => compilePage(page, access, bookmarks)) }),
+    page: compile(document.page),
+    ...(document.additionalPages && { additionalPages: document.additionalPages.map(compile) }),
   }
 }
 

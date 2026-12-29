@@ -6,7 +6,8 @@ import type { Scene } from '../../packages/scene-contract'
 import { viewerScene } from '../../packages/scene-contract/visibility'
 import { api } from './api'
 import { arrange, copyPage, moduleNames, newWork, templateNames, titleOf } from './work-layout'
-import { projectPages, selectReleasePages, type ProjectPage } from '../../packages/project-contract'
+import { pageScene, projectPages, projectScenes, selectReleasePages, type ProjectPage } from '../../packages/project-contract'
+import DeviceLocations from './DeviceLocations.vue'
 import Choice from './Choice.vue'
 import MultiChoice from './MultiChoice.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
@@ -18,15 +19,28 @@ import SiteTemplateImport from './SiteTemplateImport.vue'
 import type { SiteTemplateFile } from '../../packages/project-contract/site-template'
 import './work.css'
 
-const props = defineProps<{ scene: Scene; selected: string; owner: boolean; actor: string; initialWork?: string; multipage: boolean }>()
+const props = defineProps<{ scene: Scene; selected: string; owner: boolean; actor: string; initialWork?: string; multipage: boolean
+  multiscene: boolean; availableScenes: { id:string; name:string }[] }>()
 const emit = defineEmits<{ exit: [names: string[]] }>()
 const templates = { overlay: PanelsTopLeft, columns: PanelLeft, bottom: PanelBottom, side: PanelRight }
 const scene = viewerScene(props.scene)
-const devices = scene.bindings.map(b => ({ id: b.deviceInstanceId, name: b.title + ' · ' + b.externalDeviceId }))
-const bindings = Object.fromEntries(scene.bindings.map(b => [b.id, b.deviceInstanceId]))
-const access = {
-  scenes: { [scene.sceneId]: scene.sceneId },
-  devices: Object.fromEntries(devices.map(d => [d.id, d.id])),
+const sources = new Map([[scene.sceneId, scene]])
+async function ensureScene(id:string) {
+  if (sources.has(id)) return
+  if (!props.availableScenes.some(item => item.id === id)) throw Error('页面场景不可用')
+  const result = await api<{draft:Scene}>('manage/workspace?scene=' + encodeURIComponent(id))
+  sources.set(id, viewerScene(result.draft))
+}
+async function ensureSources(doc: ProjectDocument) {
+  if (doc.multiScene) await Promise.all(projectScenes(doc).map(ensureScene))
+}
+function accessFor(doc: ProjectDocument) {
+  const ids = doc.multiScene ? projectScenes(doc) : [scene.sceneId]
+  return {
+    sources,
+    scenes: Object.fromEntries(ids.map(id => [id,id])),
+    devices: Object.fromEntries(ids.flatMap(id => sources.get(id)?.bindings.map(b => [b.deviceInstanceId, b.deviceInstanceId]) ?? [])),
+  }
 }
 type Work = { id: string; document: ProjectDocument }
 type Listing = { id: string; revision: number; page: string; pageNames?: string[] }
@@ -36,14 +50,24 @@ const documentState = shallowRef<ProjectDocument>(newWork(scene.sceneId))
 const pages = computed(() => projectPages(documentState.value))
 const currentId = ref('')
 const page = computed(() => pages.value.find(item => item.id === currentId.value) ?? documentState.value.page)
+const multi = computed(() => documentState.value.multiScene)
+const activeScene = computed(() => sources.get(pageScene(page.value)) ?? scene)
+const floors = computed(() => projectScenes(documentState.value).map(id => sources.get(id)!))
+const bindings = computed(() => Object.fromEntries(activeScene.value.bindings.map(b => [b.id, b.deviceInstanceId])))
+function optionsFor(floor:Scene) {
+  return floor.bindings.map(b => ({
+    id:b.deviceInstanceId, name:b.title + ' · ' + b.externalDeviceId + (multi.value ? ' · ' + b.deviceInstanceId.slice(0,8) : ''),
+  }))
+}
+const devices = computed(() => floors.value.flatMap(optionsFor))
 const entryPageId = ref('')
 const pageIds = ref<string[]>([])
 const site = computed(() => documentState.value.siteTemplate)
 const mappedFields = computed(() => site.value && Object.fromEntries(site.value.bindings.map(item => [item.deviceRef, item.fields])))
-const workDevices = computed(() => devices.filter(device => !mappedFields.value || Object.hasOwn(mappedFields.value, device.id)))
-const bookmarks = computed(() => site.value?.bookmarks ?? scene.cameraBookmarks ?? [])
+const workDevices = computed(() => optionsFor(activeScene.value).filter(device => !mappedFields.value || Object.hasOwn(mappedFields.value, device.id)))
+const bookmarks = computed(() => site.value?.bookmarks ?? activeScene.value.cameraBookmarks ?? [])
 const saved = ref('')
-function content(doc: ProjectDocument) { return JSON.stringify([doc.modules, doc.page, doc.additionalPages, doc.siteTemplate]) }
+function content(doc: ProjectDocument) { return JSON.stringify([doc.modules, doc.page, doc.additionalPages, doc.siteTemplate, doc.multiScene]) }
 const dirty = computed(() => saved.value !== content(documentState.value))
 type Step = { document: ProjectDocument; current: string; selected: string }
 const undoStack = shallowRef<Step[]>([])
@@ -59,7 +83,7 @@ const extras = ref<Record<string,string[]>>({})
 const historyDialog = ref<HTMLDialogElement>()
 const loopSettings = ref<InstanceType<typeof TerminalLoopSettings>>()
 const managedRelease = ref<Release>()
-type Release = { id:string; number:number; revision:number; expires:number; revoked:number; restorable:number; entry?:string }
+type Release = { id:string; number:number; revision:number; expires:number; revoked:number; restorable:number; entry?:string; multiScene?:boolean }
 const releases = ref<Release[]>([])
 const publishedNumber = ref(0)
 const copied = ref(false)
@@ -115,7 +139,7 @@ function snapshot(): Step {
 function change(next: ProjectDocument, current = page.value.id) {
   error.value = ''
   try {
-    checkProjectResources(next, access)
+    checkProjectResources(next, accessFor(next))
     if (current === page.value.id && content(next) === content(documentState.value)) return
     undoStack.value = [...undoStack.value.slice(-49), snapshot()]
     redoStack.value = []
@@ -133,6 +157,20 @@ function editPage(updates: Partial<ProjectPage>) {
 function switchPage(id: string) {
   if (trying.value) currentId.value = id
   else change(documentState.value, id)
+}
+function pruneLocations(doc: ProjectDocument) {
+  if (!doc.multiScene) return doc
+  const ids = projectScenes(doc)
+  return { ...doc, multiScene:{ locations:doc.multiScene.locations.filter(item=>ids.includes(item.sceneRef)) } }
+}
+async function mapScene(id:string) {
+  const doc = documentState.value
+  const target = page.value
+  if (target === doc.page || !doc.multiScene || pageScene(target) === id) return
+  await ensureScene(id)
+  const widgets = target.widgets.map(widget => widget.sceneRef ? { ...widget, sceneRef:id } : widget)
+  const replacement = { ...target, widgets, initialBookmarkId:undefined, terminalLoop:undefined }
+  change(pruneLocations({ ...doc, additionalPages:doc.additionalPages!.map(item=>item===target ? replacement : item) }))
 }
 function addPage(duplicate: boolean) {
   if (!props.multipage || pages.value.length >= 4) return
@@ -155,7 +193,7 @@ async function deletePage() {
   if (page.value === doc.page || !doc.additionalPages) return
   if (!await confirmDialog.value!.open({ title:'删除页面「' + (page.value.name ?? page.value.id) + '」？', confirmText:'删除页面', danger:true })) return
   const rest = doc.additionalPages.filter(item => item !== page.value)
-  change({ ...doc, additionalPages: rest.length ? rest : undefined }, doc.page.id)
+  change(pruneLocations({ ...doc, additionalPages: rest.length ? rest : undefined }), doc.page.id)
 }
 async function exit() {
   const names = listings.value.flatMap(work => work.pageNames ?? [])
@@ -175,7 +213,10 @@ async function importConfig(file: File) {
   const imported = parseProjectDocument(candidate)
   if (!props.multipage && imported.additionalPages) throw Error('多页面新建已关闭')
   if (!imported.page.template) throw Error('作品文件 · page.template 缺少布局模板')
-  checkProjectResources(imported, access)
+  if (imported.multiScene && !props.multiscene && !multi.value) throw Error('新建多场景作品已关闭')
+  if (pageScene(imported.page) !== scene.sceneId) throw Error('作品入口场景不一致')
+  await ensureSources(imported)
+  checkProjectResources(imported, accessFor(imported))
   if (await confirmDialog.value!.open({
     title:'导入作品配置？',description:summary(imported) + '\n将替换当前画布配置，可撤销。',confirmText:'导入配置',
   })) change({ ...imported, revision:documentState.value.revision }, imported.page.id)
@@ -272,11 +313,13 @@ async function load(id: string) {
     if (!await confirmDialog.value!.open({ title:'为已有作品套用全屏浮层 v1？',
       description:'将为已有组件增加位置、尺寸和层级。保留页面、绑定和交互，保存后才会更新草稿。',confirmText:'开始编排' })) return
   }
+  await ensureSources(work.document)
   accept(work)
   const backup = sessionStorage.getItem(draftKey.value)
   if (backup) {
     const local = parseProjectDocument(JSON.parse(backup))
-    checkProjectResources(local, access)
+    await ensureSources(local)
+    checkProjectResources(local, accessFor(local))
     if (local.page.template && content(local) !== saved.value) {
       documentState.value = local
       recovery.value = '已恢复本地草稿'
@@ -297,11 +340,11 @@ function accept(work: Work, keepHistory = false) {
     selectedId.value = page.value.widgets.find(w => w.type === 'metric@1')?.id ?? page.value.widgets[0].id
   }
   localStorage.setItem(cacheKey,id)
-  const pageNames = work.document.additionalPages && pages.value.map(item => item.name ?? item.id)
+  const pageNames = work.document.additionalPages && pages.value.filter(item=>pageScene(item)===scene.sceneId).map(item => item.name ?? item.id)
   if (id) listings.value = [{id,page:work.document.page.id,pageNames,revision:work.document.revision!}, ...listings.value.filter(w => w.id !== id)]
 }
 async function save(asNew = false, revision = documentState.value.revision) {
-  checkProjectResources(documentState.value, access)
+  checkProjectResources(documentState.value, accessFor(documentState.value))
   const id = asNew ? '' : workId.value
   const document = { ...documentState.value, revision: id ? revision : 0 }
   try {
@@ -318,6 +361,7 @@ async function save(asNew = false, revision = documentState.value.revision) {
 }
 async function compare() {
   remote.value = (await api<Work>('manage/works/' + workId.value)).document
+  await ensureSources(remote.value)
   compareDialog.value!.showModal()
 }
 async function copy() {
@@ -332,17 +376,33 @@ function summary(doc: ProjectDocument): string {
     ...(doc.page.terminalLoop ? ['终端轮播 · ' + (doc.page.terminalLoop.enabled ? '开启' : '关闭') + ' · ' +
       doc.page.terminalLoop.stations.map(s => ((doc.siteTemplate?.bookmarks ?? scene.cameraBookmarks)?.find(b => b.id === s.bookmarkId)?.name ?? '书签失效') + ' ' + s.dwellSeconds + ' 秒').join(' → ')] : []),
     ...doc.page.widgets.map(w => titleOf(w) + ' · ' + frameText(w) + ' · ' +
-      (w.deviceRefs ?? [w.deviceRef ?? w.input ?? w.sceneRef]).map(ref => devices.find(d=>d.id===ref)?.name ?? ref).join('、')),
+      (w.deviceRefs ?? [w.deviceRef ?? w.input ?? w.sceneRef]).map(ref => devices.value.find(d=>d.id===ref)?.name ?? ref).join('、')),
     '挂起 · ' + (doc.page.suspended?.map(m=>moduleNames[m]).join('、') || '无'),
     '交互 · ' + doc.page.rules.map(r=>r.on + (r.disabled ? ' 已停用' : ' → ' + r.do.map(a=>a.action+' '+a.target).join('、'))).join(' / '),
   ].join('\n')
 }
+const releaseFloors = computed(() => {
+  const ids = new Set(pages.value.filter(item=>pageIds.value.includes(item.id)).map(pageScene))
+  return floors.value.filter(floor=>ids.has(floor.sceneId))
+})
+const releaseDevices = computed(() => {
+  if (!multi.value) return workDevices.value
+  const entries = releaseFloors.value.flatMap(floor=>optionsFor(floor).map(item=>({
+    ...item, name:floor.name + ' · ' + item.name,
+  })))
+  return [...new Map(entries.map(item=>[item.id,item])).values()]
+})
+const releaseBindings = computed(() => [...new Map(releaseFloors.value.flatMap(floor=>
+  floor.bindings.map(b=>[b.deviceInstanceId,b] as const))).values()])
+watch(releaseDevices, list => {
+  audience.value = audience.value.filter(id=>list.some(item=>item.id===id))
+})
 function openRelease() {
   entryPageId.value = documentState.value.page.id
   pageIds.value = [entryPageId.value]
   copied.value = false
   audience.value = []
-  extras.value = Object.fromEntries(devices.map(d=>[d.id,[]]))
+  extras.value = Object.fromEntries(devices.value.map(d=>[d.id,[]]))
   error.value = ''
   link.value = ''
   releaseDialog.value!.showModal()
@@ -350,10 +410,10 @@ function openRelease() {
 async function publish() {
   const granted = Object.fromEntries(audience.value.map((id,i) => [id,'device-' + (i+1)]))
   const fields = Object.fromEntries(audience.value.map(id => [id,mappedFields.value?.[id] ?? ['value',...extras.value[id]]]))
-  const scenes = { [scene.sceneId]:'scene-1' }
+  const scenes = Object.fromEntries(releaseFloors.value.map((floor,i)=>[floor.sceneId,'scene-' + (i+1)]))
   const selection = documentState.value.additionalPages ? { entryPageId: entryPageId.value, pageIds: pageIds.value } : {}
   const selected = selectReleasePages(documentState.value, selection.entryPageId, selection.pageIds)
-  compileProject(selected, {scenes,devices:granted}, bookmarks.value)
+  compileProject(selected, {scenes,devices:granted,sources}, bookmarks.value)
   const result = await api<{id:string;token:string;number:number}>('manage/works/' + workId.value + '/releases','POST',{
     revision: documentState.value.revision, days: 1,
     ...selection,
@@ -375,6 +435,7 @@ async function restore(release: Release) {
   })) return
   const result = await api<Work>('manage/works/' + workId.value + '/releases/' + release.id + '/restore',
     'POST',{revision:documentState.value.revision})
+  await ensureSources(result.document)
   accept(result)
 }
 function keys(event: KeyboardEvent) {
@@ -388,6 +449,18 @@ function keys(event: KeyboardEvent) {
   else historyStep(key === 'y' || event.shiftKey)
 }
 function leave(event: BeforeUnloadEvent) { if (dirty.value) event.preventDefault() }
+let previewSceneId = ''
+async function previewScene() {
+  previewSceneId = activeScene.value.sceneId
+  previewId.value = ''
+  const source = activeScene.value === scene ? props.scene : activeScene.value
+  const preview = await api<{id:string}>('manage/previews','POST',source)
+  if (disposed) await api('manage/previews/' + preview.id,'DELETE')
+  else previewId.value = preview.id
+}
+watch([activeScene, busy], ([floor,pending]) => {
+  if (!pending && previewSceneId && previewSceneId !== floor.sceneId) void run(previewScene)
+})
 onMounted(() => {
   window.addEventListener('beforeunload', leave)
   window.addEventListener('keydown', keys)
@@ -396,9 +469,7 @@ onMounted(() => {
     const last = localStorage.getItem(cacheKey)
     const id = props.initialWork ?? listings.value.find(w => w.id === last)?.id ?? (last === '' ? '' : listings.value.find(w => w.page === 'overview')?.id)
     await load(id ?? '')
-    const preview = await api<{id:string}>('manage/previews','POST',props.scene)
-    if (disposed) await api('manage/previews/' + preview.id,'DELETE')
-    else previewId.value = preview.id
+    await previewScene()
   })
 })
 onBeforeUnmount(() => {
@@ -412,7 +483,7 @@ onBeforeUnmount(() => {
   <header class="work-header">
     <button :disabled="busy" @click="exit"><ArrowLeft/>场景</button><i/>
     <strong><Layers/>作品编排</strong>
-    <span>{{ scene.name }}　/　{{ page.name ?? page.id }} {{ trying ? ' · 管理试播' : '' }}</span>
+    <span>{{ activeScene.name }}　/　{{ page.name ?? page.id }} {{ trying ? ' · 管理试播' : '' }}</span>
     <small class="save-state" :class="{pending: dirty}">{{ busy ? '处理中…' : dirty ? '尚未保存' : workId ? '已保存 · r' + documentState.revision : '新作品' }}</small>
     <span class="grow"/>
     <button aria-label="撤销" title="撤销 Ctrl Z" :disabled="busy || trying || !undoStack.length" @click="historyStep()"><Undo2/>撤销</button>
@@ -436,7 +507,7 @@ onBeforeUnmount(() => {
         <Choice label="当前作品" :model-value="workId" :options="[{value:'',label:'新建作品'}, ...listings.map(w=>({value:w.id,label:w.page+' · '+w.id.slice(0,8)}))]"
           @update:model-value="id=>run(async()=>{if(await mayLeave()) await load(id)})"/>
         <div class="row">
-          <button :disabled="!workId || dirty" @click="run(copy)">复制作品</button>
+          <button :disabled="!workId || dirty || (!!multi && !multiscene)" @click="run(copy)">复制作品</button>
           <button @click="importFile?.click()">导入配置</button>
           <input hidden type="file" accept=".json" ref="importFile" aria-label="作品 JSON"
             @change="()=>{ const file=importFile?.files?.[0]; if(file){importFile!.value='';run(()=>importConfig(file))} }"/>
@@ -446,10 +517,10 @@ onBeforeUnmount(() => {
         <input hidden type="file" accept=".json,application/json" ref="siteFile" aria-label="跨站作品包 JSON"
           @change="()=>{ const file=siteFile?.files?.[0]; if(file){siteFile!.value='';run(()=>siteImport!.open(file))} }"/>
         <small v-if="site">跨站作品 · {{ workDevices.length }} 台已绑定</small>
-        <button aria-label="终端轮播" @click="loopSettings?.open()"><Play/>终端轮播<small>{{ page.terminalLoop?.enabled ? page.terminalLoop.stations.length + ' 站' : '关闭' }}</small></button>
+        <button v-if="!multi" aria-label="终端轮播" @click="loopSettings?.open()"><Play/>终端轮播<small>{{ page.terminalLoop?.enabled ? page.terminalLoop.stations.length + ' 站' : '关闭' }}</small></button>
       </div>
       <div class="work-group page-settings">
-        <h3>当前页面 · {{ page === documentState.page ? '作品入口' : '共享场景' }}</h3>
+        <h3>当前页面 · {{ page === documentState.page ? '作品入口' : multi ? '多场景' : '共享场景' }}</h3>
         <label>页面名称
           <input :key="page.id" maxlength="40" :value="page.name ?? page.id"
             @change="editPage({name: ($event.target as HTMLInputElement).value.trim() || undefined})"/>
@@ -462,6 +533,20 @@ onBeforeUnmount(() => {
           <button :disabled="pages.length>=4" @click="addPage(true)">复制页</button>
         </div>
         <button v-if="page !== documentState.page" @click="deletePage">删除页面</button>
+      </div>
+      <div v-if="!site && (multi || (multiscene && pages.length>1))" class="work-group">
+        <button v-if="!multi" @click="change({...documentState,multiScene:{locations:[]}})">启用多场景导航</button>
+        <template v-else>
+          <h3>多场景导航</h3>
+          <small v-if="page === documentState.page">作品入口绑定 {{ scene.name }}，可在附加页选择其他场景。</small>
+          <Choice v-else label="页面场景" :model-value="activeScene.sceneId" @update:model-value="id=>run(()=>mapScene(id))"
+            :options="availableScenes.map(item=>({value:item.id,label:item.name+' · '+item.id.slice(0,8)}))"/>
+          <DeviceLocations :floors="floors" :locations="multi.locations"
+            @change="locations=>change({...documentState,multiScene:{locations}})"/>
+          <small>多场景作品暂不支持受管终端、离线包和脱敏导出。</small>
+          <small v-if="!multiscene">多场景新建已关闭，可继续使用已有作品。</small>
+          <button v-if="floors.length===1" @click="change({...documentState,multiScene:undefined})">关闭多场景导航</button>
+        </template>
       </div>
       <div class="work-group">
         <h3>布局模板</h3>
@@ -490,12 +575,12 @@ onBeforeUnmount(() => {
         <button v-for="item in pages" :key="item.id" :aria-pressed="page.id===item.id" @click="switchPage(item.id)">{{ item.name ?? item.id }}</button>
       </nav>
       <div v-if="!trying" class="work-ruler"><span>{{ page.template ? templateNames[page.template.id] : '默认布局' }} · v1</span><span>1920 × 1080　网格 8　吸附 6 px</span></div>
-      <Viewer v-if="previewId" :id="previewId" preview :layout="page" :editing="!trying" :widget-id="selectedId"
+      <Viewer v-if="previewId" :key="previewId" :id="previewId" preview :layout="page" :editing="!trying" :widget-id="selectedId"
         :layout-fields="mappedFields" :layout-camera="bookmarks.find(b=>b.id===page.initialBookmarkId)" :multi-layout="pages.length>1"
         :bindings="bindings" :initial-selection="props.selected" @choose="selectedId=$event" @move-widget="(id,frame)=>patch(id,{frame})"/>
       <div v-if="!trying" class="work-ruler"><span>拖动标题调整位置 · 单击选择 · 双击查看详情</span><span>{{ workDevices.length }} 台已绑定</span></div>
     </div>
-    <WorkProperties v-if="!trying && selectedWidget" :widget="selectedWidget" :page="page" :devices="workDevices" :scene="scene.name"
+    <WorkProperties v-if="!trying && selectedWidget" :widget="selectedWidget" :page="page" :devices="workDevices" :scene="activeScene.name"
       @patch="patch(selectedId,$event)" @toggle="toggleRule" @try="trying=true" @recipe="recipe" @remove="removeWidget"/>
   </div>
   <ConfirmDialog ref="confirmDialog"/>
@@ -525,7 +610,8 @@ onBeforeUnmount(() => {
         <small v-if="release.entry">受管终端和离线包仅展示入口页「{{ release.entry }}」</small>
       </strong>
       <span>{{ release.revoked ? '已撤销' : release.expires <= Date.now() ? '已过期' : '有效' }}</span>
-      <button v-if="owner && !release.revoked && release.expires>Date.now()" @click="managedRelease=release">受管终端</button>
+      <small v-if="release.multiScene">多场景版本暂不支持受管终端和离线包</small>
+      <button v-else-if="owner && !release.revoked && release.expires>Date.now()" @click="managedRelease=release">受管终端</button>
       <button v-if="release.restorable" @click="run(()=>restore(release))">恢复 R{{ release.number }}</button>
       <small v-else>旧版本无草稿快照</small>
     </div>
@@ -545,10 +631,11 @@ onBeforeUnmount(() => {
         </label>
         <Choice label="发布入口" v-model="entryPageId"
           :options="pages.filter(item=>pageIds.includes(item.id)).map(item=>({value:item.id,label:item.name ?? item.id}))"/>
-        <p>所选页面共用场景和设备授权。受管终端轮播和旧版离线包仅展示发布入口页。</p>
+        <p v-if="!multi">所选页面共用场景和设备授权。受管终端轮播和旧版离线包仅展示发布入口页。</p>
       </section>
-      <MultiChoice label="授权设备" :options="workDevices" v-model="audience"/>
-      <template v-for="binding in scene.bindings" :key="binding.id">
+      <p v-if="multi">仅冻结已勾选页面的场景。多场景发布暂不支持受管终端和离线导出。</p>
+      <MultiChoice label="授权设备" :options="releaseDevices" v-model="audience"/>
+      <template v-for="binding in releaseBindings" :key="binding.deviceInstanceId">
         <template v-if="audience.includes(binding.deviceInstanceId)">
           <p v-if="mappedFields">{{ binding.title }} · {{ mappedFields[binding.deviceInstanceId].map(field =>
             field === 'value' ? binding.label : binding.fields?.[Number(field.slice(6))]?.label).join('、') }}</p>

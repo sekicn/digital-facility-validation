@@ -51,6 +51,7 @@ import { canArrayOn, planArrayPlacement } from './array-placement'
 interface Workspace {
   sharedPages: string[]
   multipage: boolean
+  multiscene: boolean
   scenes:{id:string,name:string,archived:boolean,deleted:boolean}[]
   versions:{id:string,name:string,created:number}[]
   draft: Scene
@@ -66,6 +67,7 @@ interface Workspace {
 const doc = ref<Scene>()
 const sharedPages = ref<string[]>([])
 const multipage = ref(false)
+const multiscene = ref(false)
 const assets = ref<Asset[]>([])
 const assetQuery = ref('')
 const visibleAssets = computed(() => assets.value.filter(asset =>
@@ -536,6 +538,7 @@ async function load(initial=false,id=doc.value?.sceneId??localStorage.getItem('s
  assets.value=w.assets
  sharedPages.value=w.sharedPages
  multipage.value=w.multipage
+ multiscene.value=w.multiscene
  releases.value=w.releases
  sources.value=w.sources
  presets.value=w.presets
@@ -1115,7 +1118,8 @@ onBeforeUnmount(() => {
     </form>
     <p v-else>正在检查工作区…</p>
   </div>
-  <WorkEditor v-else-if="composing" :scene="doc" :selected="selected" :owner="isOwner" :actor="actor" :initial-work="initialWork" :multipage="multipage" @exit="backToScene" />
+  <WorkEditor v-else-if="composing" :scene="doc" :selected="selected" :owner="isOwner" :actor="actor" :initial-work="initialWork"
+    :multipage="multipage" :multiscene="multiscene" :available-scenes="scenes.filter(s=>!s.archived && !s.deleted)" @exit="backToScene" />
   <template v-else>
     <header>
       <strong><Boxes />空间工坊</strong><i />

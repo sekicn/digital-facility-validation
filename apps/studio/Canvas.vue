@@ -223,6 +223,10 @@ function recount(){
  failures.value=failedAssets.size
 }
 function fail(msg:string,assetVersionId?:string){
+ if(assetVersionId && pending?.nodes.some(node=>node.assetVersionId===assetVersionId)){
+  pending.cancel(new Error('目标模型加载失败'))
+  return
+ }
  stopCruise()
  if(assetVersionId){failedAssets.set(assetVersionId,msg);recount()}
  else{
@@ -271,9 +275,42 @@ function showSelection() {
   engine?.select(props.layerColors && props.hoverId ? [props.hoverId] : selectionIds.value)
 }
 watch(() => props.hoverId, showSelection)
+// Keep the visible roots and camera intact until every target GLB is decoded.
+let pending: { nodes:Model[]; check:()=>void; cancel:(error:Error)=>void } | undefined
+function prepare(nodes:Model[], signal:AbortSignal) {
+  return new Promise<void>((resolve,reject) => {
+    if (!engine || renderState.value !== 'ready') return reject(Error('三维视图尚未就绪'))
+    signal.throwIfAborted()
+    const staged = nodes.map(node=>({ ...node, hidden:true }))
+    const previous = projection()
+    const abort = () => cancel(new DOMException('已取消','AbortError'))
+    function cleanup() {
+      signal.removeEventListener('abort',abort)
+      pending = undefined
+    }
+    function cancel(error:Error) {
+      cleanup()
+      engine?.sync(props.nodes)
+      restoreProjection(previous)
+      reject(error)
+    }
+    function check() {
+      // Loading each hidden root recalculates the fit for the still-visible floor.
+      restoreProjection(previous)
+      if (staged.every(node=>engine?.roots.get(node.id)?.userData.loaded)) {
+        cleanup()
+        resolve()
+      }
+    }
+    pending = { nodes:staged, check, cancel }
+    signal.addEventListener('abort',abort,{once:true})
+    engine.sync([...props.nodes,...staged])
+    check()
+  })
+}
 function sync() {
   recount()
-  engine?.sync(props.nodes)
+  engine?.sync(pending ? [...props.nodes,...pending.nodes] : props.nodes)
   showSelection()
   engine?.environment(props.environment)
   gizmo?.select(props.locked||props.placing||!props.mode||multiple.value?'':props.selected,props.mode??'select',snap.value)
@@ -309,7 +346,10 @@ onMounted(async () => {
       (id) => props.prefix + id + (props.assetSuffix ?? ''),
       (id, additive) => emit('pick', id, additive),
       fail,
-      (n) => (count.value = n),
+      n => {
+        count.value = n
+        pending?.check()
+      },
       (id,pos)=>{if(!props.placing)return false;emit('surface',id,pos);return true},
       (faces,calls,geometries,textures,optimization)=>{metrics.value={faces,calls,geometries,textures,...optimization}},
       {
@@ -318,6 +358,7 @@ onMounted(async () => {
         autoFocus: () => !props.storyActive,
         context: state => {
           if(state==='lost'){
+            pending?.cancel(Error('三维显示中断'))
             renderState.value='lost'
             stopCruise()
           }else{
@@ -340,6 +381,7 @@ onMounted(async () => {
   }
 })
 onBeforeUnmount(() => {
+  pending?.cancel(Error('视图已关闭'))
   cancelAnimationFrame(hoverFrame)
   motionQuery.removeEventListener('change', motionChanged)
   unmountToolbar()
@@ -349,6 +391,16 @@ onBeforeUnmount(() => {
 })
 function currentCamera() {
   return engine ? { eye: engine.camera.position.toArray(), target: engine.controls.target.toArray() } : undefined
+}
+function projection() {
+  if (engine) return { zoom:engine.camera.zoom, aspect:engine.camera.aspect }
+}
+function restoreProjection(previous:ReturnType<typeof projection>) {
+  if (!engine || !previous || previous.aspect !== engine.camera.aspect) return
+  // applyCamera fits the current bounds again. Keep the zoom from before an interactive dolly.
+  engine.camera.zoom = previous.zoom
+  engine.camera.updateProjectionMatrix()
+  engine.draw()
 }
 function saveCamera() {
   const camera = currentCamera()
@@ -465,7 +517,7 @@ function locate(id: string) {
   engine?.focus(id)
 }
 defineExpose({
-  assetState, renderState, focus, locate, standardView, stopCruise, currentCamera,
+  assetState, renderState, focus, locate, standardView, stopCruise, currentCamera, prepare, projection, restoreProjection,
   fit: () => engine?.fit(),
   applyView: (state: Scene['defaultCamera']) => engine?.applyCamera(state),
 })

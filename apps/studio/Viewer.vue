@@ -8,6 +8,7 @@ import { createViewerRuntime } from './viewer-runtime'
 import { workReleaseAdapter, type WorkManifest } from './work-release'
 import Canvas from './Canvas.vue'
 import WorkStage from './WorkStage.vue'
+import MultiSceneReader from './MultiSceneReader.vue'
 import type { ProjectPage, Frame } from '../../packages/project-contract'
 import Choice from './Choice.vue'
 import { distribution, isLiveMetric, metricFields, metricLayers, palette, type MetricGroup } from './metric-layer'
@@ -693,6 +694,8 @@ onBeforeUnmount(() => {
       <p>发布访问仅包含当前版本的场景和已授权展示字段。</p>
     </form>
   </div>
+  <MultiSceneReader v-else-if="doc.multiScene && work && !terminal" :doc="doc" :values="values" :prefix="prefix"
+    :status="message" @revoke="runtime.revoke()"/>
   <template v-else-if="layoutPage && layoutDoc">
     <nav v-if="publishedPages.length" class="work-pages" aria-label="作品页面">
       <button v-for="page in publishedPages" :key="page.id" :aria-pressed="page.id===layoutPage.id" @click="pageId=page.id">{{ page.name ?? page.id }}</button>

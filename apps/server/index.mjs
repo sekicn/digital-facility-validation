@@ -65,7 +65,7 @@ export async function createApp(env = process.env) {
   if (!Number.isInteger(terminalLeaseMs) || terminalLeaseMs < 5000 || terminalLeaseMs > 300000)
     throw Error('终端会话有效期应为 5000–300000 ms')
   if(!Number.isInteger(testPeriod)||testPeriod<2000||testPeriod>60000)throw Error('周期应为 2000–60000 ms')
-  const store=openStore(env.STORAGE||'.storage',url)
+  const store=openStore(env.STORAGE||'.storage',url,env)
   const archive=env.archive??createArchiveFromEnv(env)
   const hub=createScheduler({store,policy,box,testUrl:url,testKey:env.TEST_KEY,testPeriod,audit:store.audit})
   const previews=new Map()
@@ -188,8 +188,9 @@ export async function createApp(env = process.env) {
       api.get('/workspace', async (req,res) => {
        const draft=store.draft(req.query.scene)
        res.header('ETag','"'+draft.revision+'"')
-       const sharedPages=store.listWorks(draft.sceneId,req.session.subject).flatMap(work=>work.pageNames ?? [])
-       return {draft,sharedPages,multipage:env.WORK_MULTIPAGE!=='0',assets:store.list(),source:store.source,sources:store.sources(),presets:store.presets(),deviceProfiles:store.deviceProfiles(),devices:store.devices(),releases:store.releases(),scenes:store.scenes(),versions:store.versions(draft.sceneId),role:req.session.role,actor:req.session.subject}
+       const sharedPages=store.sharedPages(draft.sceneId,req.session.subject)
+       return {draft,sharedPages,multipage:env.WORK_MULTIPAGE!=='0',multiscene:env.WORK_MULTISCENE!=='0',
+        assets:store.list(),source:store.source,sources:store.sources(),presets:store.presets(),deviceProfiles:store.deviceProfiles(),devices:store.devices(),releases:store.releases(),scenes:store.scenes(),versions:store.versions(draft.sceneId),role:req.session.role,actor:req.session.subject}
       })
       api.get('/device-profiles',async()=>store.deviceProfiles())
       api.post('/device-profiles',async req=>{
@@ -581,7 +582,7 @@ export async function createApp(env = process.env) {
           fail(404, '页面不可用')
         return document
       })
-      api.get('/scene', async req => store.workReleaseSceneView(req.params.id))
+      api.get('/scene', async req => store.workReleaseSceneView(req.params.id, req.query.scene))
       api.get('/models/:asset', async (req, res) => model(store.workReleaseAsset(req.params.id, req.params.asset), res))
       api.get('/telemetry', async req => store.workReleaseTelemetry(req.params.id, hub.snapshot))
       api.get('/stream', async (req, res) => {

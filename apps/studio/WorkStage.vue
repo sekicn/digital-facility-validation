@@ -20,6 +20,7 @@ const props = defineProps<{
   terminalStatus?: string
   readerStatus?: string
   multiLayout?: boolean
+  multiScene?: boolean
   initialCamera?: Scene['defaultCamera']
 }>()
 const emit = defineEmits<{ choose: [id:string]; select: [id:string]; move: [id:string,box:Frame] }>()
@@ -180,6 +181,29 @@ watch([() => props.page.id, () => props.initialCamera], () => {
   canvas.value?.applyView(props.initialCamera ?? props.doc.defaultCamera)
 }, { flush: 'post' })
 watch(stacked, () => { popup.value = undefined })
+defineExpose({
+  prepare(nodes:Scene['nodes'], signal:AbortSignal) {
+    if (!canvas.value) throw Error('三维视图尚未就绪')
+    return canvas.value.prepare(nodes,signal)
+  },
+  snapshot() {
+    const panels = [...(board.value?.querySelectorAll('.work-readings') ?? [])]
+    return {
+      camera:canvas.value?.currentCamera(), projection:canvas.value?.projection(), scroll:host.value?.scrollTop ?? 0,
+      panels:panels.map(panel=>panel.scrollTop), expanded:expanded.value,
+    }
+  },
+  restore(view?:{camera?:Scene['defaultCamera'];projection?:{zoom:number;aspect:number};scroll:number;panels:number[];expanded:string}, node?:string) {
+    expanded.value = view?.expanded ?? ''
+    if (host.value) host.value.scrollTop = view?.scroll ?? 0
+    board.value?.querySelectorAll('.work-readings').forEach((panel,i)=>panel.scrollTop=view?.panels[i] ?? 0)
+    if (view?.camera) {
+      canvas.value?.applyView(view.camera)
+      canvas.value?.restoreProjection(view.projection)
+    }
+    else if (node) canvas.value?.locate(node)
+  },
+})
 function escape(event: KeyboardEvent) {
   if (event.key === 'Escape' && popup.value) {
     event.preventDefault()
@@ -261,9 +285,9 @@ function style(widget: ProjectWidget) {
           </div>
         </template>
       </div>
-      <section v-if="stacked" class="terminal-devices" aria-label="已授权设备">
-        <h2>已授权设备 <span>{{ terminalRows.length }} 台</span></h2>
-        <p v-if="!terminalRows.length">暂无已授权设备</p>
+      <section v-if="stacked" class="terminal-devices" :aria-label="multiScene ? '当前场景设备' : '已授权设备'">
+        <h2>{{ multiScene ? '当前场景设备' : '已授权设备' }} <span>{{ terminalRows.length }} 台</span></h2>
+        <p v-if="!terminalRows.length">{{ multiScene ? '当前场景暂无获准展示的模型' : '暂无已授权设备' }}</p>
         <article v-for="{node,reading,fields} in terminalRows" :key="node.id"
           :data-quality="reading.quality" :data-status="reading.status">
           <button :aria-expanded="expanded === node.id" :aria-controls="'details-'+node.id" @click="toggleDevice(node.id)">

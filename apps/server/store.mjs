@@ -9,7 +9,10 @@ import {ancestors} from '../../packages/scene-engine/tree.ts'
 import Ajv from 'ajv'
 import { schema, initialScene, migrateScene } from '../../packages/scene-contract/index.ts'
 import { viewerScene } from '../../packages/scene-contract/visibility.ts'
-import { checkProjectResources, compileProject, initialCamera, parseProjectDocument, projectPages, selectReleasePages } from '../../packages/project-contract/index.ts'
+import {
+  checkProjectResources, compileProject, deviceModels, initialCamera, pageScene, parseProjectDocument,
+  projectPages, projectScenes, publicNodeId, selectReleasePages,
+} from '../../packages/project-contract/index.ts'
 import { bindSiteTemplate, createSiteTemplate, parseSiteTemplate, siteTemplateContent, siteTemplateLimit } from '../../packages/project-contract/site-template.ts'
 import { refreshReadings } from '../studio/readings.ts'
 import { createOfflinePackage } from './offline.mjs'
@@ -46,7 +49,7 @@ function inspect(data,zip,entry) {
     })
 }
 
-export function openStore(dir, endpoint) {
+export function openStore(dir, endpoint, env = process.env) {
   const files = join(dir, 'models')
   mkdirSync(files, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
@@ -554,11 +557,20 @@ export function openStore(dir, endpoint) {
     }
     return createWork(document, owner)
   }
+  function workScenes(document) {
+    return new Map(projectScenes(document).map(id => [id, viewerScene(siteScene(id))]))
+  }
+  function allowNewMode(document, previous) {
+    if (document.multiScene && !previous?.multiScene && env.WORK_MULTISCENE === '0')
+      fail(400, '新建多场景作品已关闭')
+  }
   function validWorkDocument(input) {
     try {
       const document = parseProjectDocument(input)
       const resources = workResources()
-      if (document.page.template || document.additionalPages || document.page.initialBookmarkId) {
+      if (document.multiScene) {
+        resources.sources = workScenes(document)
+      } else if (document.page.template || document.additionalPages || document.page.initialBookmarkId) {
         const scene = document.page.widgets.find(widget => widget.sceneRef).sceneRef
         if (!Object.hasOwn(resources.scenes, scene)) fail(400, '作品场景不可用')
         const draftScene = draft(scene)
@@ -584,17 +596,25 @@ export function openStore(dir, endpoint) {
   }
   function createWork(input, owner) {
     const document = validWorkDocument(input)
+    allowNewMode(document)
     if (document.revision !== undefined && document.revision !== 0) fail(400, '新作品 revision 必须为 0')
     const id = randomUUID()
     const stored = { ...document, revision: 0 }
     run('INSERT INTO works(id,owner,revision,document,updated) VALUES (?,?,?,?,?)', id, owner, 0, JSON.stringify(stored), Date.now())
     return { id, document: stored }
   }
+  function sharedPages(scene, owner) {
+    return all('SELECT document FROM works WHERE owner=? ORDER BY updated DESC', owner).flatMap(row => {
+      const doc = JSON.parse(row.document)
+      if (!doc.additionalPages) return []
+      return projectPages(doc).filter(page => pageScene(page) === scene).map(page => page.name ?? page.id)
+    })
+  }
   function listWorks(scene, owner) {
     return all('SELECT id,document FROM works WHERE owner=? ORDER BY updated DESC', owner).flatMap(row => {
       const { page, additionalPages, revision } = JSON.parse(row.document)
       const sceneRef = page.widgets.find(widget => widget.sceneRef)?.sceneRef
-      const pageNames = additionalPages && [page, ...additionalPages].map(item => item.name ?? item.id)
+      const pageNames = additionalPages && [page, ...additionalPages].filter(item => pageScene(item) === sceneRef).map(item => item.name ?? item.id)
       return sceneRef && (!scene || sceneRef === scene) ? [{ id: row.id, page: page.id, sceneRef, revision, ...(pageNames && { pageNames }) }] : []
     })
   }
@@ -609,8 +629,9 @@ export function openStore(dir, endpoint) {
     const next = { ...document, revision: expected + 1 }
     db.exec('BEGIN IMMEDIATE')
     try {
-      const current = get('SELECT revision FROM works WHERE id=? AND owner=?', id, owner)
+      const current = get('SELECT revision,document FROM works WHERE id=? AND owner=?', id, owner)
       if (!current) fail(404, '作品不存在')
+      allowNewMode(document, JSON.parse(current.document))
       if (current.revision !== expected) fail(409, '作品版本已变化，请重新读取')
       const result = run('UPDATE works SET revision=?,document=?,updated=? WHERE id=? AND owner=? AND revision=?', expected + 1, JSON.stringify(next), Date.now(), id, owner, expected)
       if (result.changes !== 1) fail(409, '作品版本已变化，请重新读取')
@@ -671,7 +692,7 @@ export function openStore(dir, endpoint) {
       if (!row) fail(404, '作品不存在')
       if (row.revision !== expected) fail(409, '作品版本已变化，请重新读取')
       const document = validWorkDocument(JSON.parse(row.document))
-      if ((document.page.template || document.additionalPages) && (!access.fields || !Object.keys(access.fields).length ||
+      if ((document.page.template || document.additionalPages || document.multiScene) && (!access.fields || !Object.keys(access.fields).length ||
           Object.keys(access.devices).some(device => !Object.hasOwn(access.fields, device))))
         fail(400, '请为每台受众设备授权有效字段')
       if (document.siteTemplate) {
@@ -682,8 +703,15 @@ export function openStore(dir, endpoint) {
         }
       }
       let publicDocument
+      let selected
       try {
-        const selected = selectReleasePages(document, entryPageId, pageIds)
+        selected = selectReleasePages(document, entryPageId, pageIds)
+        if (selected.multiScene) {
+          if (access.offline) fail(400, '多场景作品暂不支持离线导出')
+          access.sources = workScenes(selected)
+          if (Object.keys(access.scenes).some(id => !access.sources.has(id)))
+            fail(400, '场景必须由所选页面引用')
+        }
         const viewport = selected.page.widgets.find(widget => widget.sceneRef)
         const bookmarks = selected.page.terminalLoop?.enabled || projectPages(selected).some(page => page.initialBookmarkId) ?
           document.siteTemplate?.bookmarks ?? draft(viewport.sceneRef).cameraBookmarks : undefined
@@ -693,7 +721,7 @@ export function openStore(dir, endpoint) {
       }
       run('INSERT INTO work_releases(id,work,owner,revision,document,digest,expires,revoked,created) VALUES (?,?,?,?,?,?,?,0,?)',
         id, workId, owner, expected, JSON.stringify(publicDocument), digest, expires, Date.now())
-      createWorkRuntime(id, document, access)
+      createWorkRuntime(id, selected, access)
       const aliases = Object.fromEntries(Object.keys(access.devices).map(ref => [ref, device(ref)?.displayAlias]))
       run('INSERT INTO work_release_drafts(release,document,aliases) VALUES (?,?,?)',
         id, row.document, JSON.stringify(aliases))
@@ -709,11 +737,13 @@ export function openStore(dir, endpoint) {
   function workHistory(workId, owner) {
     readWork(workId, owner)
     return all(`SELECT r.id,r.revision,r.expires,r.revoked,d.release IS NOT NULL AS restorable,
+        json_type(r.document,'$.multiScene') AS multi,
         CASE WHEN json_array_length(r.document,'$.additionalPages')>0
           THEN coalesce(json_extract(r.document,'$.page.name'),json_extract(r.document,'$.page.id')) END AS entry
       FROM work_releases r LEFT JOIN work_release_drafts d ON d.release=r.id
       WHERE r.work=? AND r.owner=? ORDER BY r.rowid`, workId, owner)
-      .map(({ entry, ...row }, index) => ({ ...row, number: index + 1, ...(entry && { entry }) })).reverse()
+      .map(({ entry, multi, ...row }, index) => ({ ...row, number: index + 1,
+        ...(multi ? { multiScene:true } : entry && { entry }) })).reverse()
   }
   function restoreWork(workId, owner, releaseId, revision) {
     const row = get(`SELECT d.document FROM work_release_drafts d JOIN work_releases r ON r.id=d.release
@@ -737,13 +767,14 @@ export function openStore(dir, endpoint) {
   }
   function revokeWorkRelease(id, owner) {
     const row = get(`UPDATE work_releases SET revoked=1 WHERE id=? AND owner=?
-      RETURNING json_array_length(document,'$.additionalPages') AS extraPages`, id, owner)
+      RETURNING json_array_length(document,'$.additionalPages') AS extraPages, json_type(document,'$.multiScene') AS multi`, id, owner)
     if (!row) fail(404, '作品发布不存在')
-    return { ok: true, realtimeClear: row.extraPages > 0 }
+    return { ok: true, realtimeClear: row.extraPages > 0 || !!row.multi }
   }
   function createTerminal(release, owner, label, until, pairDigest) {
-    const row = get('SELECT id,expires FROM work_releases WHERE id=? AND owner=? AND revoked=0 AND expires>?',release,owner,Date.now())
+    const row = get('SELECT id,expires,document FROM work_releases WHERE id=? AND owner=? AND revoked=0 AND expires>?',release,owner,Date.now())
     if(!row)fail(404,'作品发布不存在或已失效')
+    if(JSON.parse(row.document).multiScene)fail(400,'多场景作品暂不支持受管终端')
     if(!Number.isSafeInteger(until)||until<=Date.now()||until>row.expires)fail(400,'终端授权截止时间需在发布有效期内')
     const id = randomUUID()
     const pairExpires = Math.min(Date.now()+300000,until)
@@ -804,7 +835,9 @@ export function openStore(dir, endpoint) {
       }
       for (const rule of page.rules) for (const action of rule.do) if (action.deviceRef) deviceIds.add(action.deviceRef)
     }
+    for (const location of document.multiScene?.locations ?? []) deviceIds.add(location.deviceRef)
     const access = {
+      sources: document.multiScene && workScenes(document),
       scenes: Object.fromEntries([...sceneIds].sort().map((id, index) => [id, 'preview-scene-' + (index + 1)])),
       devices: Object.fromEntries([...deviceIds].sort().map((id, index) => [id, 'preview-device-' + (index + 1)])),
     }
@@ -826,6 +859,7 @@ export function openStore(dir, endpoint) {
       if (!row) fail(404, '作品不存在')
       if (row.revision !== expected) fail(409, '作品版本已变化，请重新读取')
       const source = validWorkDocument(JSON.parse(row.document))
+      allowNewMode(source)
       const document = JSON.parse(JSON.stringify(source))
       document.revision = 0
       run('INSERT INTO works(id,owner,revision,document,updated) VALUES (?,?,?,?,?)', id, owner, 0, JSON.stringify(document), Date.now())
@@ -838,9 +872,10 @@ export function openStore(dir, endpoint) {
   }
   function createWorkRuntime(releaseId, document, access) {
     if (!access.fields) return
-    const sceneIds = [...new Set(document.page.widgets.map(widget => widget.sceneRef).filter(Boolean))]
+    const sceneIds = projectScenes(document)
     const assets = new Map()
     const deviceIds = new Set()
+    const definitions = new Map()
     let assetCount = 0
     function grant(kind, parent, internalId, publicId, version = null) {
       run('INSERT INTO work_release_resources(release,kind,parent,internal_id,public_id,version) VALUES (?,?,?,?,?,?)',
@@ -854,13 +889,26 @@ export function openStore(dir, endpoint) {
       grant('scene', '', sceneId, publicSceneId, version)
       const lookup = new Map(view.nodes.map(node => [node.id, node]))
       const bindingId = node => node.bindingId ?? (node.inherit && node.parentId ? lookup.get(node.parentId)?.bindingId : null)
+      const registered = new Set()
       for (const binding of view.bindings) {
         const deviceId = binding.deviceInstanceId
         const publicDeviceId = access.devices[deviceId]
         const fields = access.fields[deviceId]
         if (!publicDeviceId || !fields) continue
-        const models = view.nodes.filter(node => bindingId(node) === binding.id && node.assetVersionId)
-        if (!models.length) continue
+        const models = document.multiScene ? deviceModels(view, deviceId) :
+          view.nodes.filter(node => bindingId(node) === binding.id && node.assetVersionId)
+        if (!models.length && !document.multiScene) continue
+        if (document.multiScene) {
+          const signature = JSON.stringify([binding.sourceVersion, binding.externalDeviceId,
+            ...fields.map(key => key === 'value' ? [binding.fieldPath, binding.unit, binding.valueType] :
+              binding.fields?.[Number(key.slice(6))])])
+          if (definitions.has(deviceId) && definitions.get(deviceId) !== signature)
+            fail(400, '同一设备主键在多个位置的采集或字段定义冲突')
+          definitions.set(deviceId, signature)
+          if (registered.has(deviceId)) continue
+          registered.add(deviceId)
+        }
+        const first = !deviceIds.has(deviceId)
         deviceIds.add(deviceId)
         grant('device', sceneId, deviceId, publicDeviceId, binding.id)
         for (const [index, field] of fields.entries()) {
@@ -870,7 +918,7 @@ export function openStore(dir, endpoint) {
             const fieldIndex = Number(field.slice(6))
             if (!binding.fields?.[fieldIndex]) fail(400, '授权字段不存在：' + field)
           }
-          grant('field', deviceId, field, 'metric-' + (index + 1), binding.id)
+          if (first) grant('field', deviceId, field, 'metric-' + (index + 1), binding.id)
         }
         for (const node of models) {
           if (!assets.has(node.assetVersionId)) {
@@ -887,8 +935,10 @@ export function openStore(dir, endpoint) {
     workRelease(releaseId)
     return all('SELECT * FROM work_release_resources WHERE release=? AND kind=? ORDER BY rowid', releaseId, kind)
   }
-  function workReleaseSceneView(releaseId) {
-    const scenes = runtimeRows(releaseId, 'scene')
+  function workReleaseSceneView(releaseId, requested) {
+    const multi = workRelease(releaseId).document.multiScene
+    const scenes = runtimeRows(releaseId, 'scene').filter(row => requested === undefined || row.public_id === requested)
+    if (requested !== undefined && !scenes.length) fail(404, '此场景不可用')
     if (!scenes.length) fail(403, '此发布未登记场景运行授权')
     const devices = runtimeRows(releaseId, 'device')
     const assets = runtimeRows(releaseId, 'asset')
@@ -907,10 +957,11 @@ export function openStore(dir, endpoint) {
       for (const device of devices.filter(row => row.parent === sceneRow.internal_id)) {
         const binding = view.bindings.find(item => item.id === device.version)
         if (!binding) continue
-        const models = view.nodes.filter(node => bindingId(node) === binding.id && node.assetVersionId)
+        const models = multi ? deviceModels(view, device.internal_id) :
+          view.nodes.filter(node => bindingId(node) === binding.id && node.assetVersionId)
         for (const [index, node] of models.entries()) {
           nodes.push({
-            id: 'node-' + (nodes.length + 1),
+            id: multi ? publicNodeId(sceneRow.public_id, device.public_id, index) : 'node-' + (nodes.length + 1),
             deviceRef: device.public_id,
             assetRef: assetRefs[node.assetVersionId],
             kind: node.kind ?? 'model',
@@ -935,9 +986,10 @@ export function openStore(dir, endpoint) {
           }),
         }
       }
-      publicScenes.push({ id: sceneRow.public_id, nodes })
+      publicScenes.push({ id: sceneRow.public_id, nodes, ...(multi && { defaultCamera:scene.defaultCamera }) })
     }
-    return { scenes: publicScenes, cards, assets: assets.map(row => ({ id: row.public_id })) }
+    const used = new Set(publicScenes.flatMap(scene => scene.nodes.map(node => node.assetRef)))
+    return { scenes: publicScenes, cards, assets: assets.filter(row => requested === undefined || used.has(row.public_id)).map(row => ({ id: row.public_id })) }
   }
   function workReleaseAsset(releaseId, publicId) {
     workRelease(releaseId)
@@ -958,6 +1010,7 @@ export function openStore(dir, endpoint) {
     }
   }
   function workReleaseTelemetryScene(releaseId) {
+    const multi = workRelease(releaseId).document.multiScene
     const deviceRows = runtimeRows(releaseId, 'device')
     if (!deviceRows.length) fail(403, '此发布未登记读数授权')
     const fieldRows = runtimeRows(releaseId, 'field')
@@ -977,13 +1030,14 @@ export function openStore(dir, endpoint) {
       const additional = granted.filter(field => field.internal_id !== 'value')
       bindings.push({
         ...binding,
+        id: multi ? device.public_id : binding.id,
         fieldPath: main ? binding.fieldPath : '',
         label: main ? binding.label : '',
         unit: main ? binding.unit : '',
         rules: [],
         fields: additional.map(field => binding.fields[Number(field.internal_id.slice(6))]),
       })
-      nodes.push({ id: device.public_id, bindingId: binding.id })
+      nodes.push({ id: device.public_id, bindingId: multi ? device.public_id : binding.id })
       permissions[device.public_id] = {
         metricRef: main?.public_id,
         fields: additional.map(field => ({
@@ -1025,7 +1079,7 @@ export function openStore(dir, endpoint) {
     }).join('\n')
   }
   async function createWorkOffline(releaseId, snapshot) {
-    workRelease(releaseId)
+    if (workRelease(releaseId).document.multiScene) fail(403, '多场景作品暂不支持离线导出')
     if (!get('SELECT allowed FROM work_release_offline WHERE release=? AND allowed=1', releaseId)) fail(403, '此作品发布未授予离线导出')
     const release = workRelease(releaseId)
     const manifest = {
@@ -1041,7 +1095,7 @@ export function openStore(dir, endpoint) {
   }
   return {
     check,source,publicCards,
-    createWork,listWorks,readWork,saveWork,publishWork,workHistory,restoreWork,workRelease,isWorkReleaseActive,revokeWorkRelease,previewWork,copyWork,
+    createWork,listWorks,sharedPages,readWork,saveWork,publishWork,workHistory,restoreWork,workRelease,isWorkReleaseActive,revokeWorkRelease,previewWork,copyWork,
     exportSiteTemplate,importSiteTemplate,siteTemplateTargets,entryManifest,
     createTerminal,terminals,terminal,isTerminalActive,pairTerminal,renewTerminal,revokeTerminal,
     workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,workReleaseTelemetryScene,workReleaseEvent,createWorkOffline,
