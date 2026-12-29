@@ -89,7 +89,8 @@ export async function createApp(env = process.env) {
       error: err.publicCode
         ? err.message
         : code === 413
-          ? req.url.startsWith('/api/manage/projects')?'项目包超过 64 MiB':'上传超过 12 MiB'
+          ? req.url.startsWith('/api/manage/work-templates') ? '跨站作品导入请求过大（作品包最多 64 KiB）' :
+            req.url.startsWith('/api/manage/projects') ? '项目包超过 64 MiB' : '上传超过 12 MiB'
           : code === 429
             ? '操作频繁，请稍后重试'
             : '请求失败，请检查格式或服务状态',
@@ -216,6 +217,12 @@ export async function createApp(env = process.env) {
       api.get('/works',async req=>store.listWorks(req.query.scene,req.session.subject))
       api.post('/works',async req=>store.createWork(req.body?.document,req.session.subject))
       api.get('/works/:id',async req=>store.readWork(req.params.id,req.session.subject))
+      api.get('/works/:id/site-template',async (req,res)=>{
+       res.header('Cache-Control','no-store')
+       return store.exportSiteTemplate(req.params.id,req.session.subject)
+      })
+      api.get('/work-templates/targets',async req=>store.siteTemplateTargets(req.query.scene))
+      api.post('/work-templates/import',{...restricted,bodyLimit:96*1024},async req=>store.importSiteTemplate(req.body,req.session.subject))
       api.put('/works/:id',async req=>store.saveWork(req.params.id,req.body?.revision,req.body?.document,req.session.subject))
       api.post('/works/:id/previews',async req=>store.previewWork(req.params.id,req.session.subject,req.body?.revision))
       api.post('/works/:id/copies',async req=>store.copyWork(req.params.id,req.session.subject,req.body?.revision))

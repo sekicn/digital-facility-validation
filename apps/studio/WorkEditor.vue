@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, Box, ChartColumn, PanelLeft, PanelBottom, PanelRight, PanelsTopLeft, Play, Undo2, Redo2, Save, Upload, Eye, EyeOff, Layers } from 'lucide-vue-next'
+import { ArrowLeft, Box, ChartColumn, Download, PanelLeft, PanelBottom, PanelRight, PanelsTopLeft, Play, Undo2, Redo2, Save, Upload, Eye, EyeOff, Layers } from 'lucide-vue-next'
 import { activePage, checkProjectResources, compileProject, parseProjectDocument, position, templateIds, widgetModule, type ProjectDocument, type ProjectModule, type ProjectWidget, type TemplateId } from '../../packages/project-contract'
 import type { Scene } from '../../packages/scene-contract'
 import { viewerScene } from '../../packages/scene-contract/visibility'
@@ -13,6 +13,8 @@ import WorkProperties from './WorkProperties.vue'
 import Viewer from './Viewer.vue'
 import TerminalManager from './TerminalManager.vue'
 import TerminalLoopSettings from './TerminalLoopSettings.vue'
+import SiteTemplateImport from './SiteTemplateImport.vue'
+import type { SiteTemplateFile } from '../../packages/project-contract/site-template'
 import './work.css'
 
 const props = defineProps<{ scene: Scene; selected: string; owner: boolean; actor: string; initialWork?: string }>()
@@ -31,8 +33,12 @@ const listings = ref<Listing[]>([])
 const workId = ref('')
 const documentState = shallowRef<ProjectDocument>(newWork(scene.sceneId))
 const page = computed(() => documentState.value.page)
+const site = computed(() => documentState.value.siteTemplate)
+const mappedFields = computed(() => site.value && Object.fromEntries(site.value.bindings.map(item => [item.deviceRef, item.fields])))
+const workDevices = computed(() => devices.filter(device => !mappedFields.value || Object.hasOwn(mappedFields.value, device.id)))
+const bookmarks = computed(() => site.value?.bookmarks ?? scene.cameraBookmarks ?? [])
 const saved = ref('')
-function content(doc: ProjectDocument) { return JSON.stringify([doc.modules, doc.page]) }
+function content(doc: ProjectDocument) { return JSON.stringify([doc.modules, doc.page, doc.siteTemplate]) }
 const dirty = computed(() => saved.value !== content(documentState.value))
 const undoStack = shallowRef<ProjectDocument[]>([])
 const redoStack = shallowRef<ProjectDocument[]>([])
@@ -58,6 +64,8 @@ async function copyLink() {
   } catch { error.value = '请右键点击“打开只读作品”复制链接' }
 }
 const importFile = ref<HTMLInputElement>()
+const siteFile = ref<HTMLInputElement>()
+const siteImport = ref<InstanceType<typeof SiteTemplateImport>>()
 const link = ref('')
 const busy = ref(false)
 const error = ref('')
@@ -117,6 +125,15 @@ async function importConfig(file: File) {
   if (await confirmDialog.value!.open({
     title:'导入作品配置？',description:summary(imported) + '\n将替换当前画布配置，可撤销。',confirmText:'导入配置',
   })) change({ ...imported, revision:documentState.value.revision })
+}
+async function exportSiteTemplate() {
+  const result = await api<SiteTemplateFile>('manage/works/' + workId.value + '/site-template')
+  const url = URL.createObjectURL(new Blob([JSON.stringify(result)], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'site-template-v1.json'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 function removeWidget() {
   change({ ...documentState.value, page:{ ...page.value, widgets:page.value.widgets.filter(w=>w.id!==selectedId.value) } })
@@ -254,7 +271,7 @@ function summary(doc: ProjectDocument) {
   return [
     doc.page.template ? templateNames[doc.page.template.id] : '默认布局',
     ...(doc.page.terminalLoop ? ['终端轮播 · ' + (doc.page.terminalLoop.enabled ? '开启' : '关闭') + ' · ' +
-      doc.page.terminalLoop.stations.map(s => (scene.cameraBookmarks?.find(b => b.id === s.bookmarkId)?.name ?? '书签失效') + ' ' + s.dwellSeconds + ' 秒').join(' → ')] : []),
+      doc.page.terminalLoop.stations.map(s => ((doc.siteTemplate?.bookmarks ?? scene.cameraBookmarks)?.find(b => b.id === s.bookmarkId)?.name ?? '书签失效') + ' ' + s.dwellSeconds + ' 秒').join(' → ')] : []),
     ...doc.page.widgets.map(w => titleOf(w) + ' · ' + frameText(w) + ' · ' +
       (w.deviceRefs ?? [w.deviceRef ?? w.input ?? w.sceneRef]).map(ref => devices.find(d=>d.id===ref)?.name ?? ref).join('、')),
     '挂起 · ' + (doc.page.suspended?.map(m=>moduleNames[m]).join('、') || '无'),
@@ -271,7 +288,7 @@ function openRelease() {
 }
 async function publish() {
   const granted = Object.fromEntries(audience.value.map((id,i) => [id,'device-' + (i+1)]))
-  const fields = Object.fromEntries(audience.value.map(id => [id,['value',...extras.value[id]]]))
+  const fields = Object.fromEntries(audience.value.map(id => [id,mappedFields.value?.[id] ?? ['value',...extras.value[id]]]))
   const scenes = { [scene.sceneId]:'scene-1' }
   compileProject(documentState.value, {scenes,devices:granted})
   const result = await api<{id:string;token:string;number:number}>('manage/works/' + workId.value + '/releases','POST',{
@@ -360,6 +377,11 @@ onBeforeUnmount(() => {
           <input hidden type="file" accept=".json" ref="importFile" aria-label="作品 JSON"
             @change="()=>{ const file=importFile?.files?.[0]; if(file){importFile!.value='';run(()=>importConfig(file))} }"/>
         </div>
+        <button :disabled="!workId || dirty" @click="run(exportSiteTemplate)"><Download/>导出脱敏作品包</button>
+        <button @click="siteFile?.click()"><Upload/>导入跨站作品包</button>
+        <input hidden type="file" accept=".json,application/json" ref="siteFile" aria-label="跨站作品包 JSON"
+          @change="()=>{ const file=siteFile?.files?.[0]; if(file){siteFile!.value='';run(()=>siteImport!.open(file))} }"/>
+        <small v-if="site">跨站作品 · {{ workDevices.length }} 台已绑定</small>
         <button aria-label="终端轮播" @click="loopSettings?.open()"><Play/>终端轮播<small>{{ page.terminalLoop?.enabled ? page.terminalLoop.stations.length + ' 站' : '关闭' }}</small></button>
       </div>
       <div class="work-group">
@@ -387,14 +409,16 @@ onBeforeUnmount(() => {
     <div class="work-center">
       <div v-if="!trying" class="work-ruler"><span>{{ templateNames[page.template!.id] }} · v1</span><span>1920 × 1080　网格 8　吸附 6 px</span></div>
       <Viewer v-if="previewId" :id="previewId" preview :layout="page" :editing="!trying" :widget-id="selectedId"
+        :layout-fields="mappedFields"
         :bindings="bindings" :initial-selection="props.selected" @choose="selectedId=$event" @move-widget="(id,frame)=>patch(id,{frame})"/>
-      <div v-if="!trying" class="work-ruler"><span>拖动标题调整位置 · 单击选择 · 双击查看详情</span><span>{{ devices.length }} 台已绑定</span></div>
+      <div v-if="!trying" class="work-ruler"><span>拖动标题调整位置 · 单击选择 · 双击查看详情</span><span>{{ workDevices.length }} 台已绑定</span></div>
     </div>
-    <WorkProperties v-if="!trying && selectedWidget" :widget="selectedWidget" :page="page" :devices="devices" :scene="scene.name"
+    <WorkProperties v-if="!trying && selectedWidget" :widget="selectedWidget" :page="page" :devices="workDevices" :scene="scene.name"
       @patch="patch(selectedId,$event)" @toggle="toggleRule" @try="trying=true" @recipe="recipe" @remove="removeWidget"/>
   </div>
   <ConfirmDialog ref="confirmDialog"/>
-  <TerminalLoopSettings ref="loopSettings" :bookmarks="scene.cameraBookmarks ?? []" :loop="page.terminalLoop"
+  <SiteTemplateImport ref="siteImport" :scene-id="scene.sceneId" :scene-name="scene.name" :dirty="dirty" @imported="accept"/>
+  <TerminalLoopSettings ref="loopSettings" :bookmarks="bookmarks" :loop="page.terminalLoop"
     @apply="terminalLoop=>change({ ...documentState, page:{ ...page, terminalLoop } })"/>
   <dialog ref="compareDialog" class="app-dialog work-compare" aria-label="比较草稿">
     <h2>比较草稿</h2>
@@ -427,14 +451,19 @@ onBeforeUnmount(() => {
   <dialog class="app-dialog" ref="releaseDialog" @cancel="busy && $event.preventDefault()" @close="link='';error=''">
     <h2>发布作品 · r{{ documentState.revision }}</h2>
     <template v-if="!link">
-      <p>只读访问 1 天。授权所选设备的可见模型、主指标和勾选的附加字段。离线导出关闭。</p>
-      <MultiChoice label="授权设备" :options="devices" v-model="audience"/>
+      <p v-if="site">只读访问 1 天。授权所选设备的可见模型和导入时绑定的指标。离线导出关闭。</p>
+      <p v-else>只读访问 1 天。授权所选设备的可见模型、主指标和勾选的附加字段。离线导出关闭。</p>
+      <MultiChoice label="授权设备" :options="workDevices" v-model="audience"/>
       <template v-for="binding in scene.bindings" :key="binding.id">
         <template v-if="audience.includes(binding.deviceInstanceId)">
-          <label v-for="(field,index) in binding.fields" :key="index" class="row">
-            <input type="checkbox" :value="'field-'+index" v-model="extras[binding.deviceInstanceId]"/>
-            {{ binding.title }} · {{ field.label }}
-          </label>
+          <p v-if="mappedFields">{{ binding.title }} · {{ mappedFields[binding.deviceInstanceId].map(field =>
+            field === 'value' ? binding.label : binding.fields?.[Number(field.slice(6))]?.label).join('、') }}</p>
+          <template v-else>
+            <label v-for="(field,index) in binding.fields" :key="index" class="row">
+              <input type="checkbox" :value="'field-'+index" v-model="extras[binding.deviceInstanceId]"/>
+              {{ binding.title }} · {{ field.label }}
+            </label>
+          </template>
         </template>
       </template>
       <div role="alert" class="work-warning" v-if="error">{{ error }}</div>

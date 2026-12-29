@@ -46,6 +46,7 @@ const props = defineProps<{
   id: string; preview?: boolean; offline?: boolean; work?: boolean; terminal?: boolean
   layout?: ProjectPage; editing?: boolean; widgetId?: string
   bindings?: Record<string,string>; initialSelection?: string
+  layoutFields?: Record<string,string[]>
 }>()
 const emit = defineEmits<{ choose: [id:string]; moveWidget: [id:string,frame:Frame]; revoked: []; replaced: []; disconnect: [] }>()
 const prefix = (props.terminal ? 'terminals/' : props.work ? 'work-releases/' : props.preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(props.id) + '/'
@@ -124,6 +125,35 @@ const runtime = createViewerRuntime({
 })
 
 const query = computed(() => createViewerQuery(doc.value))
+const previewFields = computed(() => {
+  if (!props.layoutFields) return
+  const fields = props.layoutFields
+  return new Map(Object.entries(props.bindings ?? {}).flatMap(([binding, device]) =>
+    Object.hasOwn(fields, device) ? [[binding, fields[device].slice(1).map(field => Number(field.slice(6)))] as const] : []))
+})
+const layoutDoc = computed(() => {
+  const source = doc.value
+  const grants = previewFields.value
+  if (!source || !grants) return source
+  return {
+    ...source,
+    nodes: source.nodes.map(node => node.bindingId && !grants.has(node.bindingId) ?
+      { ...node, bindingId: null, inherit: false } : node),
+    cards: Object.fromEntries(Object.entries(source.cards).flatMap(([id, card]) => {
+      const fields = grants.get(id)
+      return fields ? [[id, { ...card, fields: fields.flatMap(index => card.fields?.[index] ?? []) }]] : []
+    })),
+  }
+})
+const layoutValues = computed(() => {
+  const grants = previewFields.value
+  if (!grants) return values.value
+  return Object.fromEntries(Object.entries(values.value).flatMap(([id, reading]) => {
+    const binding = query.value.bindingId(query.value.nodeLookup.get(id))
+    const fields = binding && grants.get(binding)
+    return fields ? [[id, { ...reading, fields: fields.flatMap(index => reading.fields?.[index] ?? []) }]] : []
+  }))
+})
 const visibleNodes = computed(() => query.value.visibleNodes)
 const sceneObjects = computed(() => query.value.sceneObjects)
 function bindingId(node?: Model) {
@@ -656,7 +686,7 @@ onBeforeUnmount(() => {
       <p>发布访问仅包含当前版本的场景和已授权展示字段。</p>
     </form>
   </div>
-  <WorkStage v-else-if="layoutPage" :page="layoutPage" :doc="doc" :values="values" :selected="selected"
+  <WorkStage v-else-if="layoutPage && layoutDoc" :page="layoutPage" :doc="layoutDoc" :values="layoutValues" :selected="selected"
     :terminal-status="terminal ? message : undefined"
     :terminal-loop="terminal ? doc.terminalLoop : undefined"
     :editing="editing" :widget-id="widgetId" :bindings="bindings" :prefix="'/api/' + prefix + 'models/'"

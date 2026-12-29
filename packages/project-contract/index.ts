@@ -86,6 +86,10 @@ export interface ProjectDocument {
   revision?: number
   modules: ProjectModule[]
   page: ProjectPage
+  siteTemplate?: {
+    bookmarks: NonNullable<Scene['cameraBookmarks']>
+    bindings: { deviceRef: string; fields: string[] }[]
+  }
 }
 
 export interface ProjectPublicManifest {
@@ -127,6 +131,34 @@ const modules = new Set<ProjectModule>(['space', 'metrics', 'attention', 'detail
 const actions = new Set<ProjectAction>(['select', 'open', 'focus'])
 const actionQueries = new Set(['event.device', 'selection.device', 'dialog.device'])
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9_:-]{0,79}$/
+const bookmarkPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+
+export function siteBookmarkId(index: number) {
+  return '00000000-0000-4000-8000-' + String(index + 1).padStart(12, '0')
+}
+
+export function checkSiteBookmarks(input: unknown): NonNullable<Scene['cameraBookmarks']> {
+  return list(input, '相机书签', 8).map((item, index) => {
+    const entry = record(item, ['id', 'name', 'eye', 'target', 'dwellSeconds'], '相机书签')
+    if (entry.id !== siteBookmarkId(index) || entry.name !== '镜头 ' + (index + 1))
+      fail('相机书签', '需要标准编号')
+    for (const vector of [entry.eye, entry.target])
+      if (list(vector, '相机坐标', 3, 3).some(n => typeof n !== 'number' || !Number.isFinite(n) || Math.abs(n) > 10000))
+        fail('相机书签', '坐标无效')
+    if (entry.dwellSeconds !== undefined &&
+        (!Number.isInteger(entry.dwellSeconds) || Number(entry.dwellSeconds) < 2 || Number(entry.dwellSeconds) > 60))
+      fail('相机书签', '停留时间应为 2–60 秒')
+    return item
+  })
+}
+
+export function checkSiteFields(input: unknown) {
+  const fields = list(input, '指标绑定', 13, 1)
+  if (fields[0] !== 'value' || new Set(fields).size !== fields.length ||
+      fields.slice(1).some(field => typeof field !== 'string' || !/^field-(?:[0-9]|1[01])$/.test(field)))
+    fail('指标绑定', '请指定一个主指标与互不重复的附加字段')
+  return fields as string[]
+}
 
 function fail(path: string, reason: string): never {
   throw Error(path + ': ' + reason)
@@ -163,7 +195,7 @@ function checkFrame(value: unknown, path: string) {
 }
 
 function validateProject(input: unknown) {
-  const root = record(input, ['projectSchema', 'revision', 'modules', 'page'], 'project')
+  const root = record(input, ['projectSchema', 'revision', 'modules', 'page', 'siteTemplate'], 'project')
   if (root.projectSchema !== 1) fail('project.projectSchema', '仅支持 1')
   if (root.revision !== undefined && (!Number.isInteger(root.revision) || (root.revision as number) < 0))
     fail('project.revision', '必须是非负整数')
@@ -196,7 +228,7 @@ function validateProject(input: unknown) {
       const key = path + '.stations.' + index
       const station = record(item, ['bookmarkId', 'dwellSeconds'], key)
       const bookmarkId = id(station.bookmarkId, key + '.bookmarkId')
-      if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(bookmarkId))
+      if (!bookmarkPattern.test(bookmarkId))
         fail(key, '书签 ID 无效')
       if (bookmarks.has(bookmarkId)) fail(key, '书签重复')
       bookmarks.add(bookmarkId)
@@ -295,6 +327,22 @@ function validateProject(input: unknown) {
     visited.add(widgetId)
   }
   for (const widgetId of graph.keys()) visit(widgetId)
+  if (root.siteTemplate !== undefined) {
+    if (!page.template) fail('跨站作品', '缺少布局模板')
+    const site = record(root.siteTemplate, ['bookmarks', 'bindings'], '跨站作品')
+    const bookmarks = checkSiteBookmarks(site.bookmarks)
+    const refs = new Set<string>()
+    for (const item of list(site.bindings, '设备绑定', 64, 1)) {
+      const mapping = record(item, ['deviceRef', 'fields'], '设备绑定')
+      const ref = id(mapping.deviceRef, '设备绑定')
+      if (refs.has(ref)) fail('设备绑定', '目标设备重复')
+      refs.add(ref)
+      checkSiteFields(mapping.fields)
+    }
+    const loop = page.terminalLoop as TerminalLoop | undefined
+    if (loop?.stations.some(station => !bookmarks.some(bookmark => bookmark.id === station.bookmarkId)))
+      fail('跨站作品', '轮播引用了不存在的书签')
+  }
   return { document: input as ProjectDocument }
 }
 
@@ -304,6 +352,13 @@ export function parseProjectDocument(input: unknown): ProjectDocument {
 
 // Validate dormant references against authoring access without publishing them.
 export function checkProjectResources(document: ProjectDocument, access: ProjectAccess) {
+  if (document.siteTemplate) {
+    const devices = Object.fromEntries(document.siteTemplate.bindings.map(({ deviceRef }) => {
+      if (!Object.hasOwn(access.devices, deviceRef)) fail('跨站作品', '目标设备未获授权')
+      return [deviceRef, access.devices[deviceRef]]
+    }))
+    access = { ...access, devices }
+  }
   compileProject({ ...document, page: {
     ...document.page, suspended: undefined, rules: document.page.rules.map(rule => ({ ...rule, disabled: false })),
   } }, access)

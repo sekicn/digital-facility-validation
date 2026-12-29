@@ -10,6 +10,7 @@ import Ajv from 'ajv'
 import { schema, initialScene, migrateScene } from '../../packages/scene-contract/index.ts'
 import { viewerScene } from '../../packages/scene-contract/visibility.ts'
 import { checkProjectResources, compileProject, parseProjectDocument } from '../../packages/project-contract/index.ts'
+import { bindSiteTemplate, createSiteTemplate, parseSiteTemplate, siteTemplateContent, siteTemplateLimit } from '../../packages/project-contract/site-template.ts'
 import { refreshReadings } from '../studio/readings.ts'
 import { createOfflinePackage } from './offline.mjs'
 
@@ -487,6 +488,72 @@ export function openStore(dir, endpoint) {
       devices: Object.fromEntries(devices().map(device => [device.id, device.id])),
     }
   }
+  function siteDevices(scene) {
+    const view = viewerScene(scene)
+    const lookup = new Map(view.nodes.map(node => [node.id, node]))
+    const modeled = new Set(view.nodes.filter(node => node.assetVersionId).map(node =>
+      node.bindingId ?? (node.inherit && lookup.get(node.parentId)?.bindingId)))
+    const counts = new Map()
+    for (const binding of view.bindings)
+      if (modeled.has(binding.id)) counts.set(binding.deviceInstanceId, (counts.get(binding.deviceInstanceId) ?? 0) + 1)
+    return view.bindings.filter(binding => modeled.has(binding.id) && counts.get(binding.deviceInstanceId) === 1 &&
+      binding.sourceVersion && binding.fieldPath && device(binding.deviceInstanceId))
+  }
+  function siteScene(id) {
+    if (typeof id !== 'string' || !Object.hasOwn(workResources().scenes, id)) fail(400, '目标场景不存在或不可用')
+    return draft(id)
+  }
+  function siteTemplateTargets(id) {
+    return siteDevices(siteScene(id)).map(binding => ({
+      id: binding.deviceInstanceId,
+      name: binding.title,
+      fields: [
+        { id: 'value', label: binding.label, unit: binding.unit },
+        ...(binding.fields ?? []).flatMap((field, index) =>
+          field.fieldPath ? [{ id: 'field-' + index, label: field.label, unit: field.unit }] : []),
+      ],
+    }))
+  }
+  function exportSiteTemplate(id, owner) {
+    const { document } = readWork(id, owner)
+    const scene = siteScene(document.page.widgets.find(widget => widget.sceneRef)?.sceneRef)
+    try {
+      const source = document.siteTemplate
+      const devices = source ? source.bindings.map(binding => ({ deviceRef: binding.deviceRef, metrics: binding.fields.length })) :
+        siteDevices(scene).map(binding => ({
+          deviceRef: binding.deviceInstanceId,
+          metrics: 1 + (binding.fields ?? []).filter(field => field.fieldPath).length,
+        }))
+      const template = createSiteTemplate(document, devices, source?.bookmarks ?? scene.cameraBookmarks ?? [])
+      const file = { ...template, checksum: hash(siteTemplateContent(template)) }
+      const bytes = JSON.stringify(file)
+      if (Buffer.byteLength(bytes) > siteTemplateLimit) fail(413, '跨站作品包超过 64 KiB')
+      parseSiteTemplate(JSON.parse(bytes))
+      return file
+    } catch (error) {
+      if (error.publicCode) throw error
+      fail(400, '无法导出跨站作品包：' + error.message)
+    }
+  }
+  function importSiteTemplate(input, owner) {
+    if (!input || Array.isArray(input) || typeof input !== 'object' ||
+        Object.keys(input).some(key => !['scene', 'template', 'mapping', 'confirmed'].includes(key)) || input.confirmed !== true)
+      fail(400, '请核对目标场景与绑定并确认创建新作品')
+    const scene = siteScene(input.scene)
+    let document
+    try {
+      if (Buffer.byteLength(JSON.stringify(input.template ?? null)) > siteTemplateLimit)
+        fail(413, '跨站作品包超过 64 KiB')
+      const template = parseSiteTemplate(input.template)
+      const content = siteTemplateContent(template)
+      if (hash(content) !== template.checksum) throw Error('校验值不符，包可能已被改动')
+      document = bindSiteTemplate(template, scene.sceneId, input.mapping)
+    } catch (error) {
+      if (error.publicCode) throw error
+      fail(400, '无法导入跨站作品包：' + error.message)
+    }
+    return createWork(document, owner)
+  }
   function validWorkDocument(input) {
     try {
       const document = parseProjectDocument(input)
@@ -494,8 +561,18 @@ export function openStore(dir, endpoint) {
       if (document.page.template) {
         const scene = document.page.widgets.find(widget => widget.sceneRef).sceneRef
         if (!Object.hasOwn(resources.scenes, scene)) fail(400, '作品场景不可用')
-        resources.devices = Object.fromEntries(viewerScene(draft(scene)).bindings.map(binding =>
+        const draftScene = draft(scene)
+        resources.devices = Object.fromEntries(viewerScene(draftScene).bindings.map(binding =>
           [binding.deviceInstanceId, binding.deviceInstanceId]))
+        if (document.siteTemplate) {
+          const candidates = new Map(siteDevices(draftScene).map(binding => [binding.deviceInstanceId, binding]))
+          for (const mapping of document.siteTemplate.bindings) {
+            const binding = candidates.get(mapping.deviceRef)
+            if (!binding) fail(400, '目标场景中找不到已配置来源、可见模型和主指标的授权设备')
+            if (mapping.fields.slice(1).some(field => !binding.fields?.[Number(field.slice(6))]?.fieldPath))
+              fail(400, '绑定指标不属于目标设备或尚未配置')
+          }
+        }
       }
       checkProjectResources(document, resources)
       return document
@@ -595,10 +672,18 @@ export function openStore(dir, endpoint) {
       if (document.page.template && (!access.fields || !Object.keys(access.fields).length ||
           Object.keys(access.devices).some(device => !Object.hasOwn(access.fields, device))))
         fail(400, '请为每台受众设备授权有效字段')
+      if (document.siteTemplate) {
+        const mapped = new Map(document.siteTemplate.bindings.map(({ deviceRef, fields }) => [deviceRef, fields]))
+        for (const device of Object.keys(access.devices)) {
+          if (JSON.stringify(access.fields[device]) !== JSON.stringify(mapped.get(device)))
+            fail(400, '跨站作品仅可发布已映射的设备和指标')
+        }
+      }
       let publicDocument
       try {
         const viewport = document.page.widgets.find(widget => widget.sceneRef)
-        const bookmarks = document.page.terminalLoop?.enabled ? draft(viewport.sceneRef).cameraBookmarks : undefined
+        const bookmarks = document.page.terminalLoop?.enabled ?
+          document.siteTemplate?.bookmarks ?? draft(viewport.sceneRef).cameraBookmarks : undefined
         publicDocument = compileProject(document, access, bookmarks)
       } catch (error) {
         fail(400, '受众清单无效：' + error.message)
@@ -714,7 +799,7 @@ export function openStore(dir, endpoint) {
     return {
       preview: true,
       capabilities: { offline: false, telemetry: false, models: false },
-      document: compileProject(document, access),
+      document: compileProject(document, access, document.siteTemplate?.bookmarks),
     }
   }
   function copyWork(workId, owner, expected) {
@@ -943,6 +1028,7 @@ export function openStore(dir, endpoint) {
   return {
     check,source,publicCards,
     createWork,listWorks,readWork,saveWork,publishWork,workHistory,restoreWork,workRelease,isWorkReleaseActive,revokeWorkRelease,previewWork,copyWork,
+    exportSiteTemplate,importSiteTemplate,siteTemplateTargets,
     createTerminal,terminals,terminal,isTerminalActive,pairTerminal,renewTerminal,revokeTerminal,
     workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,workReleaseTelemetryScene,workReleaseEvent,createWorkOffline,
     deviceProfiles,devices,addDeviceProfile,addDevice,
