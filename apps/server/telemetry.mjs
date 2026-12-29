@@ -236,7 +236,9 @@ export function createHub({url,key,period=10000,source,fetchSample,resolveReadin
       disconnect?.()
       if (!clients.size) clearTimeout(timer)
       if (res.destroyed || res.writableEnded) return
-      if (reason === 'revoked' || reason === 'replaced') {
+      if (reason === 'work-revoked') {
+        res.end('event: work-revoked\ndata: {}\n\n')
+      } else if (reason === 'revoked' || reason === 'replaced') {
         res.end('event: terminal-' + reason + '\ndata: {}\n\n')
       } else res.end()
     }

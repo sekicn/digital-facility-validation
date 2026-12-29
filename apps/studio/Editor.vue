@@ -49,6 +49,8 @@ import { createReleaseClock, getReleaseState } from './release-status'
 import { canArrayOn, planArrayPlacement } from './array-placement'
 
 interface Workspace {
+  sharedPages: string[]
+  multipage: boolean
   scenes:{id:string,name:string,archived:boolean,deleted:boolean}[]
   versions:{id:string,name:string,created:number}[]
   draft: Scene
@@ -62,6 +64,8 @@ interface Workspace {
   releases: { id: string; revoked: number; expires: number }[]
 }
 const doc = ref<Scene>()
+const sharedPages = ref<string[]>([])
+const multipage = ref(false)
 const assets = ref<Asset[]>([])
 const assetQuery = ref('')
 const visibleAssets = computed(() => assets.value.filter(asset =>
@@ -436,7 +440,8 @@ async function compose(id?: string) {
   initialWork.value = id
   composing.value = true
 }
-async function backToScene() {
+async function backToScene(names: string[]) {
+  sharedPages.value = names
   composing.value = false
   await nextTick()
   if (sceneCamera) canvas.value?.applyView(sceneCamera)
@@ -529,6 +534,8 @@ async function load(initial=false,id=doc.value?.sceneId??localStorage.getItem('s
   }finally{draftLoading--}
  }
  assets.value=w.assets
+ sharedPages.value=w.sharedPages
+ multipage.value=w.multipage
  releases.value=w.releases
  sources.value=w.sources
  presets.value=w.presets
@@ -1108,7 +1115,7 @@ onBeforeUnmount(() => {
     </form>
     <p v-else>正在检查工作区…</p>
   </div>
-  <WorkEditor v-else-if="composing" :scene="doc" :selected="selected" :owner="isOwner" :actor="actor" :initial-work="initialWork" @exit="backToScene" />
+  <WorkEditor v-else-if="composing" :scene="doc" :selected="selected" :owner="isOwner" :actor="actor" :initial-work="initialWork" :multipage="multipage" @exit="backToScene" />
   <template v-else>
     <header>
       <strong><Boxes />空间工坊</strong><i />
@@ -1310,6 +1317,9 @@ onBeforeUnmount(() => {
     </dialog>
     <dialog ref="entryPicker" class="app-dialog" aria-labelledby="entry-title"><h2 id="entry-title">选择 glTF 入口</h2><Choice label="选择 glTF 入口" compact v-model="entry" :options="candidates.map(name=>({label:name,value:name}))"/>
       <button @click="pendingFile&&action(()=>uploadFile(pendingFile!,entry,pendingRoot))">确认导入</button><button @click="entryPicker?.close()">取消</button></dialog>
+    <div v-if="sharedPages.length && !preview" class="notice" role="status">
+      <span style="overflow:auto;max-height:52px">编辑共享场景将同步影响 {{ sharedPages.length }} 个页面草稿 · {{ sharedPages.join('、') }}</span>
+    </div>
     <div v-if="recovery" class="notice">此浏览器保存了未提交草稿。<button @click="recover">恢复草稿</button><button @click="clearDraft(recovery!.sceneId);recovery=undefined">丢弃</button></div>
     <div v-if="autoState==='版本冲突'" class="notice conflict" role="alert">服务器已有新版本，自动保存已暂停。<button @click="action(async()=>{compare=(await api<Workspace>('manage/workspace?scene='+doc!.sceneId)).draft})">比较服务器版本</button><button @click="action(()=>newScene(doc!.sceneId))">保留为新副本</button></div>
     <div v-if="compare" class="notice">服务器 {{compare.name}} · r{{compare.revision}} · {{compare.nodes.map(n=>n.name).join('、')}}<button @click="selectDocument(compare);compare=undefined">使用服务器版本</button><button @click="compare=undefined">关闭</button></div>

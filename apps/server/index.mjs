@@ -188,7 +188,8 @@ export async function createApp(env = process.env) {
       api.get('/workspace', async (req,res) => {
        const draft=store.draft(req.query.scene)
        res.header('ETag','"'+draft.revision+'"')
-       return {draft,assets:store.list(),source:store.source,sources:store.sources(),presets:store.presets(),deviceProfiles:store.deviceProfiles(),devices:store.devices(),releases:store.releases(),scenes:store.scenes(),versions:store.versions(draft.sceneId),role:req.session.role,actor:req.session.subject}
+       const sharedPages=store.listWorks(draft.sceneId,req.session.subject).flatMap(work=>work.pageNames ?? [])
+       return {draft,sharedPages,multipage:env.WORK_MULTIPAGE!=='0',assets:store.list(),source:store.source,sources:store.sources(),presets:store.presets(),deviceProfiles:store.deviceProfiles(),devices:store.devices(),releases:store.releases(),scenes:store.scenes(),versions:store.versions(draft.sceneId),role:req.session.role,actor:req.session.subject}
       })
       api.get('/device-profiles',async()=>store.deviceProfiles())
       api.post('/device-profiles',async req=>{
@@ -236,12 +237,13 @@ export async function createApp(env = process.env) {
       })
       api.post('/works/:id/releases',restricted,async req=>{
        authorize(req,'owner')
-       if(Object.keys(req.body ?? {}).some(key=>!['revision','days','audience'].includes(key)))
+       if(Object.keys(req.body ?? {}).some(key=>!['revision','days','audience','entryPageId','pageIds'].includes(key)))
         fail(400,'仅可发布已保存的作品版本')
        const days=req.body?.days??1
        if(!Number.isInteger(days)||days<1||days>30)fail(400,'有效期为 1–30 天')
        const token=random()
-       const published=store.publishWork(req.params.id,req.session.subject,req.body?.revision,hash(token),Date.now()+days*86400000,req.body?.audience)
+       const published=store.publishWork(req.params.id,req.session.subject,req.body?.revision,hash(token),Date.now()+days*86400000,
+         req.body?.audience,req.body?.entryPageId,req.body?.pageIds)
        return {...published,token}
       })
       api.get('/terminals',async req=>{
@@ -270,12 +272,12 @@ export async function createApp(env = process.env) {
       })
       api.delete('/work-releases/:id',async req=>{
        authorize(req,'owner')
-       const result=store.revokeWorkRelease(req.params.id,req.session.subject)
-       hub.close(req.params.id)
+       const {ok,realtimeClear}=store.revokeWorkRelease(req.params.id,req.session.subject)
+       hub.close(req.params.id,realtimeClear?'work-revoked':undefined)
        for (const terminal of store.terminals(req.session.subject)) {
          if (terminal.release === req.params.id) disconnectTerminal(terminal.id)
        }
-       return result
+       return {ok}
       })
       api.post('/templates/:key',restricted,async req=>{
        const doc=await createTemplate(req.params.key,store)
@@ -572,7 +574,13 @@ export async function createApp(env = process.env) {
         authorize(req, req.params.id)
         store.workRelease(req.params.id)
       })
-      api.get('/manifest', async req => store.workRelease(req.params.id).document)
+      api.get('/manifest', async req => {
+        const document = store.workRelease(req.params.id).document
+        const page = req.query.page
+        if (page !== undefined && page !== document.page.id && !document.additionalPages?.some(item => item.id === page))
+          fail(404, '页面不可用')
+        return document
+      })
       api.get('/scene', async req => store.workReleaseSceneView(req.params.id))
       api.get('/models/:asset', async (req, res) => model(store.workReleaseAsset(req.params.id, req.params.asset), res))
       api.get('/telemetry', async req => store.workReleaseTelemetry(req.params.id, hub.snapshot))
@@ -633,7 +641,7 @@ export async function createApp(env = process.env) {
   })
   await app.register(async api=>{
     api.addHook('onRequest',async req=>{ req.terminal=authorizeTerminal(req,req.params.id) })
-    api.get('/manifest',async req=>store.workRelease(req.terminal.release).document)
+    api.get('/manifest',async req=>store.entryManifest(req.terminal.release))
     api.get('/scene',async req=>store.workReleaseSceneView(req.terminal.release))
     api.get('/models/:asset',async(req,res)=>model(store.workReleaseAsset(req.terminal.release,req.params.asset),res))
     api.get('/stream',async(req,res)=>{

@@ -45,6 +45,7 @@ export function createSiteTemplate(
   sourceBookmarks: SiteTemplate['bookmarks'],
 ): SiteTemplate {
   const { page } = parseProjectDocument(source)
+  if (source.additionalPages) throw Error('多页面作品暂不支持脱敏导出，请先另存为单页作品')
   if (!page.template) throw Error('请先保存使用布局模板的作品')
   if (!sourceDevices.length || sourceDevices.length > 64) throw Error('跨站作品包需要 1–64 个可发布设备槽位')
   const deviceIds = new Map(sourceDevices.map(({ deviceRef }, index) => [deviceRef, deviceSlot(index)]))

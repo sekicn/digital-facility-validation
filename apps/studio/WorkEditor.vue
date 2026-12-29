@@ -5,7 +5,8 @@ import { activePage, checkProjectResources, compileProject, parseProjectDocument
 import type { Scene } from '../../packages/scene-contract'
 import { viewerScene } from '../../packages/scene-contract/visibility'
 import { api } from './api'
-import { arrange, moduleNames, newWork, templateNames, titleOf } from './work-layout'
+import { arrange, copyPage, moduleNames, newWork, templateNames, titleOf } from './work-layout'
+import { projectPages, selectReleasePages, type ProjectPage } from '../../packages/project-contract'
 import Choice from './Choice.vue'
 import MultiChoice from './MultiChoice.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
@@ -17,8 +18,8 @@ import SiteTemplateImport from './SiteTemplateImport.vue'
 import type { SiteTemplateFile } from '../../packages/project-contract/site-template'
 import './work.css'
 
-const props = defineProps<{ scene: Scene; selected: string; owner: boolean; actor: string; initialWork?: string }>()
-const emit = defineEmits<{ exit: [] }>()
+const props = defineProps<{ scene: Scene; selected: string; owner: boolean; actor: string; initialWork?: string; multipage: boolean }>()
+const emit = defineEmits<{ exit: [names: string[]] }>()
 const templates = { overlay: PanelsTopLeft, columns: PanelLeft, bottom: PanelBottom, side: PanelRight }
 const scene = viewerScene(props.scene)
 const devices = scene.bindings.map(b => ({ id: b.deviceInstanceId, name: b.title + ' · ' + b.externalDeviceId }))
@@ -28,20 +29,25 @@ const access = {
   devices: Object.fromEntries(devices.map(d => [d.id, d.id])),
 }
 type Work = { id: string; document: ProjectDocument }
-type Listing = { id: string; revision: number; page: string }
+type Listing = { id: string; revision: number; page: string; pageNames?: string[] }
 const listings = ref<Listing[]>([])
 const workId = ref('')
 const documentState = shallowRef<ProjectDocument>(newWork(scene.sceneId))
-const page = computed(() => documentState.value.page)
+const pages = computed(() => projectPages(documentState.value))
+const currentId = ref('')
+const page = computed(() => pages.value.find(item => item.id === currentId.value) ?? documentState.value.page)
+const entryPageId = ref('')
+const pageIds = ref<string[]>([])
 const site = computed(() => documentState.value.siteTemplate)
 const mappedFields = computed(() => site.value && Object.fromEntries(site.value.bindings.map(item => [item.deviceRef, item.fields])))
 const workDevices = computed(() => devices.filter(device => !mappedFields.value || Object.hasOwn(mappedFields.value, device.id)))
 const bookmarks = computed(() => site.value?.bookmarks ?? scene.cameraBookmarks ?? [])
 const saved = ref('')
-function content(doc: ProjectDocument) { return JSON.stringify([doc.modules, doc.page, doc.siteTemplate]) }
+function content(doc: ProjectDocument) { return JSON.stringify([doc.modules, doc.page, doc.additionalPages, doc.siteTemplate]) }
 const dirty = computed(() => saved.value !== content(documentState.value))
-const undoStack = shallowRef<ProjectDocument[]>([])
-const redoStack = shallowRef<ProjectDocument[]>([])
+type Step = { document: ProjectDocument; current: string; selected: string }
+const undoStack = shallowRef<Step[]>([])
+const redoStack = shallowRef<Step[]>([])
 const selectedId = ref('metrics')
 const selectedWidget = computed(() => page.value.widgets.find(w => w.id === selectedId.value))
 const previewId = ref('')
@@ -53,7 +59,7 @@ const extras = ref<Record<string,string[]>>({})
 const historyDialog = ref<HTMLDialogElement>()
 const loopSettings = ref<InstanceType<typeof TerminalLoopSettings>>()
 const managedRelease = ref<Release>()
-type Release = { id:string; number:number; revision:number; expires:number; revoked:number; restorable:number }
+type Release = { id:string; number:number; revision:number; expires:number; revoked:number; restorable:number; entry?:string }
 const releases = ref<Release[]>([])
 const publishedNumber = ref(0)
 const copied = ref(false)
@@ -103,16 +109,63 @@ function locateError(e: unknown, candidate = page.value) {
   if (id && page.value.widgets.some(w => w.id === id)) selectedId.value = id
   error.value = (id ? '组件 ' + id + ' · ' : '') + message
 }
-function change(next: ProjectDocument) {
+function snapshot(): Step {
+  return { document: documentState.value, current: page.value.id, selected: selectedId.value }
+}
+function change(next: ProjectDocument, current = page.value.id) {
   error.value = ''
   try {
     checkProjectResources(next, access)
-    if (content(next) === content(documentState.value)) return
-    undoStack.value = [...undoStack.value.slice(-49), documentState.value]
+    if (current === page.value.id && content(next) === content(documentState.value)) return
+    undoStack.value = [...undoStack.value.slice(-49), snapshot()]
     redoStack.value = []
     documentState.value = next
-    if (!selectedWidget.value) selectedId.value = next.page.widgets[0].id
+    currentId.value = current
+    if (!selectedWidget.value) selectedId.value = page.value.widgets[0].id
   } catch (e) { locateError(e,next.page) }
+}
+function editPage(updates: Partial<ProjectPage>) {
+  const doc = documentState.value
+  const updated = { ...page.value, ...updates }
+  if (page.value === doc.page) change({ ...doc, page: updated })
+  else change({ ...doc, additionalPages: doc.additionalPages!.map(item => item === page.value ? updated : item) })
+}
+function switchPage(id: string) {
+  if (trying.value) currentId.value = id
+  else change(documentState.value, id)
+}
+function addPage(duplicate: boolean) {
+  if (!props.multipage || pages.value.length >= 4) return
+  const doc = documentState.value
+  const id = 'p-' + crypto.randomUUID().slice(0, 8)
+  const base = duplicate ? '页面副本' : '页面'
+  let number = pages.value.length + 1
+  while (pages.value.some(item => item.name === base + ' ' + number)) number++
+  const name = base + ' ' + number
+  const source = duplicate ? page.value : newWork(scene.sceneId).page
+  if (!duplicate) {
+    source.widgets = source.widgets.filter(widget => doc.modules.includes(widgetModule(widget)))
+    source.rules = activePage(source).rules
+  }
+  const added = copyPage(source, id, name)
+  change({ ...doc, additionalPages: [...(doc.additionalPages ?? []), added] }, id)
+}
+async function deletePage() {
+  const doc = documentState.value
+  if (page.value === doc.page || !doc.additionalPages) return
+  if (!await confirmDialog.value!.open({ title:'删除页面「' + (page.value.name ?? page.value.id) + '」？', confirmText:'删除页面', danger:true })) return
+  const rest = doc.additionalPages.filter(item => item !== page.value)
+  change({ ...doc, additionalPages: rest.length ? rest : undefined }, doc.page.id)
+}
+async function exit() {
+  const names = listings.value.flatMap(work => work.pageNames ?? [])
+  const affected = listings.value.filter(work => work.pageNames).map(work =>
+    work.page + ' · ' + work.id.slice(0,8) + '　' + work.pageNames!.join('、'))
+  if (names.length && !await confirmDialog.value!.open({
+    title:'编辑共享场景？', description:'移动机柜或修改设备将同步影响以下页面草稿：\n' + affected.join('\n'),
+    confirmText:'返回场景',
+  })) return
+  if (await mayLeave()) emit('exit', names)
 }
 async function importConfig(file: File) {
   if (file.size > 1024 * 1024) throw Error('作品 JSON 超过 1 MiB')
@@ -120,11 +173,12 @@ async function importConfig(file: File) {
   try { candidate = JSON.parse(await file.text()) }
   catch { throw Error('作品文件 · JSON 格式错误') }
   const imported = parseProjectDocument(candidate)
+  if (!props.multipage && imported.additionalPages) throw Error('多页面新建已关闭')
   if (!imported.page.template) throw Error('作品文件 · page.template 缺少布局模板')
   checkProjectResources(imported, access)
   if (await confirmDialog.value!.open({
     title:'导入作品配置？',description:summary(imported) + '\n将替换当前画布配置，可撤销。',confirmText:'导入配置',
-  })) change({ ...imported, revision:documentState.value.revision })
+  })) change({ ...imported, revision:documentState.value.revision }, imported.page.id)
 }
 async function exportSiteTemplate() {
   const result = await api<SiteTemplateFile>('manage/works/' + workId.value + '/site-template')
@@ -136,7 +190,7 @@ async function exportSiteTemplate() {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 function removeWidget() {
-  change({ ...documentState.value, page:{ ...page.value, widgets:page.value.widgets.filter(w=>w.id!==selectedId.value) } })
+  editPage({ widgets:page.value.widgets.filter(w=>w.id!==selectedId.value) })
 }
 function recipe(kind: 'select' | 'focus' | 'open') {
   const on = selectedId.value + '.activate'
@@ -149,21 +203,22 @@ function recipe(kind: 'select' | 'focus' | 'open') {
     if (!target) throw Error('请先恢复联动目标')
     rule.do.push({action:kind,target:target.id,device:'event.device'})
   }
-  change({ ...documentState.value, page:{ ...page.value,rules:[...rules,rule] } })
+  editPage({ rules:[...rules,rule] })
 }
 function patch(id: string, updates: Partial<ProjectWidget>) {
   const widgets = page.value.widgets.map(widget => widget.id === id ? { ...widget, ...updates } : widget)
-  change({ ...documentState.value, page: { ...page.value, widgets } })
+  editPage({ widgets })
 }
 function historyStep(redo = false) {
   const from = redo ? redoStack : undoStack
   const to = redo ? undoStack : redoStack
   const previous = from.value.at(-1)
   if (!previous || busy.value || trying.value) return
-  to.value = [...to.value, documentState.value]
+  to.value = [...to.value, snapshot()]
   from.value = from.value.slice(0,-1)
-  documentState.value = { ...previous, revision: documentState.value.revision }
-  if (!selectedWidget.value) selectedId.value = previous.page.widgets[0].id
+  documentState.value = { ...previous.document, revision: documentState.value.revision }
+  currentId.value = previous.current
+  selectedId.value = previous.selected
   error.value = ''
 }
 function frameText(widget: ProjectWidget) {
@@ -173,7 +228,7 @@ function frameText(widget: ProjectWidget) {
   return '(' + left + ', ' + top + ') ' + box.width + '×' + box.height + ' · 层 ' + box.z
 }
 async function apply(id: TemplateId) {
-  const next = arrange(documentState.value, id)
+  const next = arrange({ ...documentState.value, page: page.value }, id)
   const lines = next.page.widgets.flatMap((widget, i) => {
     const old = page.value.widgets[i]
     return JSON.stringify(old.frame) === JSON.stringify(widget.frame) ? [] :
@@ -183,7 +238,7 @@ async function apply(id: TemplateId) {
     title: '布局差异 · ' + templateNames[id] + ' v1',
     description: (lines.join('\n\n') || '位置和尺寸一致') + '\n\n保留标题、绑定和交互。应用后可撤销。',
     confirmText: '应用模板',
-  })) change(next)
+  })) editPage(next.page)
 }
 function suspended(module: ProjectModule) { return page.value.suspended?.includes(module) ?? false }
 async function toggleModule(module: ProjectModule) {
@@ -198,11 +253,11 @@ async function toggleModule(module: ProjectModule) {
     description: '影响组件 · ' + affected.join('、') + '\n生效动作 ' + steps(page.value) + ' → ' + steps(next) +
       '\n挂起期间保留组件 ID、配置及关联规则，预览和发布隐藏这些组件。',
     confirmText: '确认' + verb,
-  })) change({ ...documentState.value, page: next })
+  })) editPage(next)
 }
 function toggleRule(index: number) {
   const rules = page.value.rules.map((rule,i) => index === i ? { ...rule, disabled: !rule.disabled } : rule)
-  change({ ...documentState.value, page: { ...page.value, rules } })
+  editPage({ rules })
 }
 async function mayLeave() {
   if (!dirty.value) return true
@@ -236,12 +291,14 @@ function accept(work: Work, keepHistory = false) {
   recovery.value = ''
   remote.value = undefined
   if (!keepHistory) {
+    currentId.value = work.document.page.id
     undoStack.value = []
     redoStack.value = []
     selectedId.value = page.value.widgets.find(w => w.type === 'metric@1')?.id ?? page.value.widgets[0].id
   }
   localStorage.setItem(cacheKey,id)
-  if (id) listings.value = [{id,page:page.value.id,revision:work.document.revision!}, ...listings.value.filter(w => w.id !== id)]
+  const pageNames = work.document.additionalPages && pages.value.map(item => item.name ?? item.id)
+  if (id) listings.value = [{id,page:work.document.page.id,pageNames,revision:work.document.revision!}, ...listings.value.filter(w => w.id !== id)]
 }
 async function save(asNew = false, revision = documentState.value.revision) {
   checkProjectResources(documentState.value, access)
@@ -267,7 +324,9 @@ async function copy() {
   const result = await api<Work>('manage/works/' + workId.value + '/copies','POST',{revision:documentState.value.revision})
   accept(result)
 }
-function summary(doc: ProjectDocument) {
+function summary(doc: ProjectDocument): string {
+  if (doc.additionalPages) return projectPages(doc).map(item =>
+    (item.name ?? item.id) + '\n' + summary({ ...doc, page:item, additionalPages:undefined })).join('\n\n')
   return [
     doc.page.template ? templateNames[doc.page.template.id] : '默认布局',
     ...(doc.page.terminalLoop ? ['终端轮播 · ' + (doc.page.terminalLoop.enabled ? '开启' : '关闭') + ' · ' +
@@ -279,6 +338,8 @@ function summary(doc: ProjectDocument) {
   ].join('\n')
 }
 function openRelease() {
+  entryPageId.value = documentState.value.page.id
+  pageIds.value = [entryPageId.value]
   copied.value = false
   audience.value = []
   extras.value = Object.fromEntries(devices.map(d=>[d.id,[]]))
@@ -290,9 +351,12 @@ async function publish() {
   const granted = Object.fromEntries(audience.value.map((id,i) => [id,'device-' + (i+1)]))
   const fields = Object.fromEntries(audience.value.map(id => [id,mappedFields.value?.[id] ?? ['value',...extras.value[id]]]))
   const scenes = { [scene.sceneId]:'scene-1' }
-  compileProject(documentState.value, {scenes,devices:granted})
+  const selection = documentState.value.additionalPages ? { entryPageId: entryPageId.value, pageIds: pageIds.value } : {}
+  const selected = selectReleasePages(documentState.value, selection.entryPageId, selection.pageIds)
+  compileProject(selected, {scenes,devices:granted}, bookmarks.value)
   const result = await api<{id:string;token:string;number:number}>('manage/works/' + workId.value + '/releases','POST',{
     revision: documentState.value.revision, days: 1,
+    ...selection,
     audience: { scenes, devices:granted, fields },
   })
   publishedNumber.value = result.number
@@ -346,9 +410,9 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <header class="work-header">
-    <button :disabled="busy" @click="mayLeave().then(ok=>ok && emit('exit'))"><ArrowLeft/>场景</button><i/>
+    <button :disabled="busy" @click="exit"><ArrowLeft/>场景</button><i/>
     <strong><Layers/>作品编排</strong>
-    <span>{{ scene.name }}　/　{{ page.id }} {{ trying ? ' · 管理试播' : '' }}</span>
+    <span>{{ scene.name }}　/　{{ page.name ?? page.id }} {{ trying ? ' · 管理试播' : '' }}</span>
     <small class="save-state" :class="{pending: dirty}">{{ busy ? '处理中…' : dirty ? '尚未保存' : workId ? '已保存 · r' + documentState.revision : '新作品' }}</small>
     <span class="grow"/>
     <button aria-label="撤销" title="撤销 Ctrl Z" :disabled="busy || trying || !undoStack.length" @click="historyStep()"><Undo2/>撤销</button>
@@ -384,6 +448,21 @@ onBeforeUnmount(() => {
         <small v-if="site">跨站作品 · {{ workDevices.length }} 台已绑定</small>
         <button aria-label="终端轮播" @click="loopSettings?.open()"><Play/>终端轮播<small>{{ page.terminalLoop?.enabled ? page.terminalLoop.stations.length + ' 站' : '关闭' }}</small></button>
       </div>
+      <div class="work-group page-settings">
+        <h3>当前页面 · {{ page === documentState.page ? '作品入口' : '共享场景' }}</h3>
+        <label>页面名称
+          <input :key="page.id" maxlength="40" :value="page.name ?? page.id"
+            @change="editPage({name: ($event.target as HTMLInputElement).value.trim() || undefined})"/>
+        </label>
+        <Choice v-if="bookmarks.length || page.initialBookmarkId" label="初始镜头" :model-value="page.initialBookmarkId ?? ''"
+          :options="[{value:'',label:'默认全景'}, ...bookmarks.map(b=>({value:b.id,label:b.name}))]"
+          @update:model-value="id=>editPage({initialBookmarkId:id || undefined})"/>
+        <div v-if="multipage" class="row">
+          <button :disabled="pages.length>=4" @click="addPage(false)">新建页</button>
+          <button :disabled="pages.length>=4" @click="addPage(true)">复制页</button>
+        </div>
+        <button v-if="page !== documentState.page" @click="deletePage">删除页面</button>
+      </div>
       <div class="work-group">
         <h3>布局模板</h3>
         <button v-for="id in templateIds" :key="id" :aria-pressed="page.template?.id===id" @click="apply(id)">
@@ -407,9 +486,12 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <div class="work-center">
-      <div v-if="!trying" class="work-ruler"><span>{{ templateNames[page.template!.id] }} · v1</span><span>1920 × 1080　网格 8　吸附 6 px</span></div>
+      <nav v-if="pages.length>1" class="work-pages" aria-label="作品页面">
+        <button v-for="item in pages" :key="item.id" :aria-pressed="page.id===item.id" @click="switchPage(item.id)">{{ item.name ?? item.id }}</button>
+      </nav>
+      <div v-if="!trying" class="work-ruler"><span>{{ page.template ? templateNames[page.template.id] : '默认布局' }} · v1</span><span>1920 × 1080　网格 8　吸附 6 px</span></div>
       <Viewer v-if="previewId" :id="previewId" preview :layout="page" :editing="!trying" :widget-id="selectedId"
-        :layout-fields="mappedFields"
+        :layout-fields="mappedFields" :layout-camera="bookmarks.find(b=>b.id===page.initialBookmarkId)" :multi-layout="pages.length>1"
         :bindings="bindings" :initial-selection="props.selected" @choose="selectedId=$event" @move-widget="(id,frame)=>patch(id,{frame})"/>
       <div v-if="!trying" class="work-ruler"><span>拖动标题调整位置 · 单击选择 · 双击查看详情</span><span>{{ workDevices.length }} 台已绑定</span></div>
     </div>
@@ -419,7 +501,7 @@ onBeforeUnmount(() => {
   <ConfirmDialog ref="confirmDialog"/>
   <SiteTemplateImport ref="siteImport" :scene-id="scene.sceneId" :scene-name="scene.name" :dirty="dirty" @imported="accept"/>
   <TerminalLoopSettings ref="loopSettings" :bookmarks="bookmarks" :loop="page.terminalLoop"
-    @apply="terminalLoop=>change({ ...documentState, page:{ ...page, terminalLoop } })"/>
+    @apply="terminalLoop=>editPage({ terminalLoop })"/>
   <dialog ref="compareDialog" class="app-dialog work-compare" aria-label="比较草稿">
     <h2>比较草稿</h2>
     <div v-if="remote" class="work-columns">
@@ -439,7 +521,9 @@ onBeforeUnmount(() => {
     <h2>发布记录</h2>
     <p v-if="!releases.length">此作品尚未发布</p>
     <div v-for="release in releases" :key="release.id" class="work-history">
-      <strong>R{{ release.number }} · 草稿 r{{ release.revision }}</strong>
+      <strong>R{{ release.number }} · 草稿 r{{ release.revision }}
+        <small v-if="release.entry">受管终端和离线包仅展示入口页「{{ release.entry }}」</small>
+      </strong>
       <span>{{ release.revoked ? '已撤销' : release.expires <= Date.now() ? '已过期' : '有效' }}</span>
       <button v-if="owner && !release.revoked && release.expires>Date.now()" @click="managedRelease=release">受管终端</button>
       <button v-if="release.restorable" @click="run(()=>restore(release))">恢复 R{{ release.number }}</button>
@@ -453,6 +537,16 @@ onBeforeUnmount(() => {
     <template v-if="!link">
       <p v-if="site">只读访问 1 天。授权所选设备的可见模型和导入时绑定的指标。离线导出关闭。</p>
       <p v-else>只读访问 1 天。授权所选设备的可见模型、主指标和勾选的附加字段。离线导出关闭。</p>
+      <section v-if="pages.length>1" class="release-pages">
+        <strong>发布页面</strong>
+        <label v-for="item in pages" :key="item.id" class="row">
+          <input type="checkbox" :value="item.id" v-model="pageIds" :disabled="item.id===entryPageId"/>
+          {{ item.name ?? item.id }}
+        </label>
+        <Choice label="发布入口" v-model="entryPageId"
+          :options="pages.filter(item=>pageIds.includes(item.id)).map(item=>({value:item.id,label:item.name ?? item.id}))"/>
+        <p>所选页面共用场景和设备授权。受管终端轮播和旧版离线包仅展示发布入口页。</p>
+      </section>
       <MultiChoice label="授权设备" :options="workDevices" v-model="audience"/>
       <template v-for="binding in scene.bindings" :key="binding.id">
         <template v-if="audience.includes(binding.deviceInstanceId)">

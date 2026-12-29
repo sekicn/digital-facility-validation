@@ -74,6 +74,8 @@ export function projectStations(loop: TerminalLoop, bookmarks: Scene['cameraBook
 
 export interface ProjectPage {
   id: string
+  name?: string
+  initialBookmarkId?: string
   terminalLoop?: TerminalLoop
   template?: { id: TemplateId; version: 1 }
   suspended?: ProjectModule[]
@@ -86,17 +88,38 @@ export interface ProjectDocument {
   revision?: number
   modules: ProjectModule[]
   page: ProjectPage
+  additionalPages?: ProjectPage[]
   siteTemplate?: {
     bookmarks: NonNullable<Scene['cameraBookmarks']>
     bindings: { deviceRef: string; fields: string[] }[]
   }
 }
 
+export interface PublicPage extends ProjectPage {
+  initialCamera?: Scene['defaultCamera']
+}
+
 export interface ProjectPublicManifest {
   projectSchema: 1
   terminalLoop?: (TerminalStation | null)[]
   modules: ProjectModule[]
-  page: ProjectPage
+  page: PublicPage
+  additionalPages?: PublicPage[]
+}
+
+export function projectPages(document: ProjectDocument) {
+  return [document.page, ...(document.additionalPages ?? [])]
+}
+
+export function selectReleasePages(document: ProjectDocument, entryPageId: unknown, pageIds: unknown): ProjectDocument {
+  if (!document.additionalPages && entryPageId === undefined && pageIds === undefined) return document
+  const pages = projectPages(document)
+  const entry = pages.find(page => page.id === entryPageId)
+  if (!entry || !Array.isArray(pageIds) || !pageIds.includes(entry.id) || pageIds.length > pages.length ||
+      new Set(pageIds).size !== pageIds.length || pageIds.some(id => !pages.some(page => page.id === id)))
+    fail('发布页面', '请勾选有效页面并从中选择一个入口页')
+  const additional = pages.filter(page => page !== entry && pageIds.includes(page.id))
+  return { ...document, page: entry, additionalPages: additional.length ? additional : undefined }
 }
 
 export interface ProjectAccess {
@@ -195,7 +218,7 @@ function checkFrame(value: unknown, path: string) {
 }
 
 function validateProject(input: unknown) {
-  const root = record(input, ['projectSchema', 'revision', 'modules', 'page', 'siteTemplate'], 'project')
+  const root = record(input, ['projectSchema', 'revision', 'modules', 'page', 'additionalPages', 'siteTemplate'], 'project')
   if (root.projectSchema !== 1) fail('project.projectSchema', '仅支持 1')
   if (root.revision !== undefined && (!Number.isInteger(root.revision) || (root.revision as number) < 0))
     fail('project.revision', '必须是非负整数')
@@ -206,8 +229,43 @@ function validateProject(input: unknown) {
     if (enabled.has(value as ProjectModule)) fail(`project.modules.${index}`, '模块重复')
     enabled.add(value as ProjectModule)
   }
-  const page = record(root.page, ['id', 'widgets', 'rules', 'template', 'suspended', 'terminalLoop'], 'project.page')
+  const page = validatePage(root.page, enabled)
+  const others = root.additionalPages === undefined ? [] : list(root.additionalPages, 'additionalPages', 3, 1)
+  const pages = [page, ...others.map((value, index) => {
+    try { return validatePage(value, enabled) }
+    catch (error) { fail('附加页 ' + (index + 1), (error as Error).message) }
+  })]
+  if (new Set(pages.map(item => item.id)).size !== pages.length) fail('页面', '页面 ID 重复')
+  const scene = page.widgets.find(widget => widget.sceneRef)?.sceneRef
+  if (others.length && (!scene || pages.some(item => !item.widgets.some(widget => widget.sceneRef === scene))))
+    fail('页面', '同一作品每页必须引用同一个三维场景')
+  if (root.siteTemplate !== undefined) {
+    if (!page.template) fail('跨站作品', '缺少布局模板')
+    const site = record(root.siteTemplate, ['bookmarks', 'bindings'], '跨站作品')
+    const bookmarks = checkSiteBookmarks(site.bookmarks)
+    const refs = new Set<string>()
+    for (const item of list(site.bindings, '设备绑定', 64, 1)) {
+      const mapping = record(item, ['deviceRef', 'fields'], '设备绑定')
+      const ref = id(mapping.deviceRef, '设备绑定')
+      if (refs.has(ref)) fail('设备绑定', '目标设备重复')
+      refs.add(ref)
+      checkSiteFields(mapping.fields)
+    }
+    for (const item of pages) {
+      if (item.terminalLoop?.stations.some(station => !bookmarks.some(bookmark => bookmark.id === station.bookmarkId)))
+        fail('跨站作品', '轮播引用了不存在的书签')
+    }
+  }
+  return { document: input as ProjectDocument }
+}
+
+function validatePage(value: unknown, enabled: Set<ProjectModule>): ProjectPage {
+  const page = record(value, ['id', 'name', 'initialBookmarkId', 'widgets', 'rules', 'template', 'suspended', 'terminalLoop'], 'project.page')
   id(page.id, 'project.page.id')
+  if (page.name !== undefined && (typeof page.name !== 'string' || !page.name.trim() ||
+      page.name.length > 40 || /[<>\x00-\x1f]/.test(page.name))) fail('页面名称', '需要 1–40 个纯文本字符')
+  if (page.initialBookmarkId !== undefined && (typeof page.initialBookmarkId !== 'string' || !bookmarkPattern.test(page.initialBookmarkId)))
+    fail('页面', '初始相机书签 ID 无效')
   if (page.template !== undefined) {
     const template = record(page.template, ['id', 'version'], 'project.page.template')
     if (!templateIds.includes(template.id as TemplateId) || template.version !== 1)
@@ -279,6 +337,7 @@ function validateProject(input: unknown) {
   }
   const rules = list(page.rules, 'project.page.rules', 64)
   const viewports = [...widgetTypes.values()].filter(type => type === 'viewport@1').length
+  if (page.initialBookmarkId && !viewports) fail('页面', '初始相机需要三维视口')
   if (viewports > 1 || (page.template && viewports !== 1)) fail('project.page', '页面只允许一个有效三维视口')
   const graph = new Map<string, Set<string>>()
   for (const widgetId of widgetTypes.keys()) graph.set(widgetId, new Set())
@@ -327,23 +386,7 @@ function validateProject(input: unknown) {
     visited.add(widgetId)
   }
   for (const widgetId of graph.keys()) visit(widgetId)
-  if (root.siteTemplate !== undefined) {
-    if (!page.template) fail('跨站作品', '缺少布局模板')
-    const site = record(root.siteTemplate, ['bookmarks', 'bindings'], '跨站作品')
-    const bookmarks = checkSiteBookmarks(site.bookmarks)
-    const refs = new Set<string>()
-    for (const item of list(site.bindings, '设备绑定', 64, 1)) {
-      const mapping = record(item, ['deviceRef', 'fields'], '设备绑定')
-      const ref = id(mapping.deviceRef, '设备绑定')
-      if (refs.has(ref)) fail('设备绑定', '目标设备重复')
-      refs.add(ref)
-      checkSiteFields(mapping.fields)
-    }
-    const loop = page.terminalLoop as TerminalLoop | undefined
-    if (loop?.stations.some(station => !bookmarks.some(bookmark => bookmark.id === station.bookmarkId)))
-      fail('跨站作品', '轮播引用了不存在的书签')
-  }
-  return { document: input as ProjectDocument }
+  return value as ProjectPage
 }
 
 export function parseProjectDocument(input: unknown): ProjectDocument {
@@ -359,27 +402,45 @@ export function checkProjectResources(document: ProjectDocument, access: Project
     }))
     access = { ...access, devices }
   }
-  compileProject({ ...document, page: {
-    ...document.page, suspended: undefined, rules: document.page.rules.map(rule => ({ ...rule, disabled: false })),
-  } }, access)
+  parseProjectDocument(document)
+  for (const page of projectPages(document)) {
+    compilePage({ ...page, initialBookmarkId: undefined, suspended: undefined,
+      rules: page.rules.map(rule => ({ ...rule, disabled: false })) }, access)
+  }
 }
 
 export function compileProject(input: unknown, access?: ProjectAccess, bookmarks?: Scene['cameraBookmarks']): ProjectPublicManifest {
   const { document } = validateProject(input)
+  const pages = projectPages(document)
+  return {
+    projectSchema: 1,
+    ...(document.page.terminalLoop?.enabled && { terminalLoop: projectStations(document.page.terminalLoop, bookmarks) }),
+    modules: document.modules.filter(module => pages.some(page => !page.suspended?.includes(module))),
+    page: compilePage(document.page, access, bookmarks),
+    ...(document.additionalPages && { additionalPages: document.additionalPages.map(page => compilePage(page, access, bookmarks)) }),
+  }
+}
+
+export function initialCamera(page: ProjectPage, bookmarks: Scene['cameraBookmarks']) {
+  if (!page.initialBookmarkId) return
+  const camera = bookmarks?.find(item => item.id === page.initialBookmarkId)
+  if (!camera) fail(page.name ?? page.id, '初始相机书签不存在，请重新选择')
+  return { eye: camera.eye, target: camera.target }
+}
+
+function compilePage(page: ProjectPage, access?: ProjectAccess, bookmarks?: Scene['cameraBookmarks']): PublicPage {
   const scenes = access?.scenes ?? {}
   const devices = access?.devices ?? {}
   function projectRef(grants: Record<string, string>, internal: string, path: string, kind: string) {
     if (!Object.hasOwn(grants, internal)) fail(path, `${kind}引用未获授权：${internal}`)
     return id(grants[internal], path)
   }
-  const { widgets, rules } = activePage(document.page)
+  const { widgets, rules } = activePage(page)
   return {
-    projectSchema: 1,
-    ...(document.page.terminalLoop?.enabled && { terminalLoop: projectStations(document.page.terminalLoop, bookmarks) }),
-    modules: document.modules.filter(module => !document.page.suspended?.includes(module)),
-    page: {
-      id: document.page.id,
-      ...(document.page.template && { template: { ...document.page.template } }),
+      id: page.id,
+      ...(page.name && { name: page.name }),
+      ...(page.initialBookmarkId && { initialCamera: initialCamera(page, bookmarks) }),
+      ...(page.template && { template: { ...page.template } }),
       widgets: widgets.map(widget => ({
         id: widget.id,
         type: widget.type,
@@ -401,6 +462,5 @@ export function compileProject(input: unknown, access?: ProjectAccess, bookmarks
           ...(action.deviceRef !== undefined ? { deviceRef: projectRef(devices, action.deviceRef, `page.rules.${rule.on}.deviceRef`, '设备') } : {}),
         })),
       })),
-    },
   }
 }

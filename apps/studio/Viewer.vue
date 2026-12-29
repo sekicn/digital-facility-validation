@@ -47,11 +47,17 @@ const props = defineProps<{
   layout?: ProjectPage; editing?: boolean; widgetId?: string
   bindings?: Record<string,string>; initialSelection?: string
   layoutFields?: Record<string,string[]>
+  layoutCamera?: Scene['defaultCamera']
+  multiLayout?: boolean
 }>()
 const emit = defineEmits<{ choose: [id:string]; moveWidget: [id:string,frame:Frame]; revoked: []; replaced: []; disconnect: [] }>()
 const prefix = (props.terminal ? 'terminals/' : props.work ? 'work-releases/' : props.preview ? 'manage/previews/' : 'releases/') + encodeURIComponent(props.id) + '/'
 const doc = ref<WorkManifest>()
-const layoutPage = computed(() => props.layout ?? doc.value?.workPage)
+const pageId = ref('')
+const publishedPages = computed(() => doc.value?.workPage && doc.value.additionalPages
+  ? [doc.value.workPage, ...doc.value.additionalPages] : [])
+const publishedPage = computed(() => publishedPages.value.find(page => page.id === pageId.value) ?? doc.value?.workPage)
+const layoutPage = computed(() => props.layout ?? publishedPage.value)
 const values = ref<Readings>({})
 const selected = ref('')
 const message = ref(props.offline ? '正在打开离线快照…' : '正在打开只读发布…')
@@ -102,6 +108,7 @@ const runtime = createViewerRuntime({
   fetch: url => fetch(url),
   stream: url => {
     const stream = new EventSource(url)
+    if (props.work && !props.terminal) stream.addEventListener('work-revoked', () => runtime.revoke())
     if (props.terminal) {
       stream.addEventListener('terminal-revoked', () => emit('revoked'))
       stream.addEventListener('terminal-replaced', () => emit('replaced'))
@@ -686,11 +693,19 @@ onBeforeUnmount(() => {
       <p>发布访问仅包含当前版本的场景和已授权展示字段。</p>
     </form>
   </div>
-  <WorkStage v-else-if="layoutPage && layoutDoc" :page="layoutPage" :doc="layoutDoc" :values="layoutValues" :selected="selected"
-    :terminal-status="terminal ? message : undefined"
-    :terminal-loop="terminal ? doc.terminalLoop : undefined"
-    :editing="editing" :widget-id="widgetId" :bindings="bindings" :prefix="'/api/' + prefix + 'models/'"
-    @select="runtime.select($event)" @choose="emit('choose',$event)" @move="(id,frame)=>emit('moveWidget',id,frame)"/>
+  <template v-else-if="layoutPage && layoutDoc">
+    <nav v-if="publishedPages.length" class="work-pages" aria-label="作品页面">
+      <button v-for="page in publishedPages" :key="page.id" :aria-pressed="page.id===layoutPage.id" @click="pageId=page.id">{{ page.name ?? page.id }}</button>
+    </nav>
+    <WorkStage :page="layoutPage" :doc="layoutDoc" :values="layoutValues" :selected="selected"
+      :initial-camera="layoutCamera ?? publishedPage?.initialCamera"
+      :multi-layout="multiLayout || !!publishedPages.length"
+      :reader-status="publishedPages.length ? message : undefined"
+      :terminal-status="terminal ? message : undefined"
+      :terminal-loop="terminal ? doc.terminalLoop : undefined"
+      :editing="editing" :widget-id="widgetId" :bindings="bindings" :prefix="'/api/' + prefix + 'models/'"
+      @select="runtime.select($event)" @choose="emit('choose',$event)" @move="(id,frame)=>emit('moveWidget',id,frame)"/>
+  </template>
   <div
     v-else
     ref="shell"

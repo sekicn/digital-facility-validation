@@ -9,7 +9,7 @@ import {ancestors} from '../../packages/scene-engine/tree.ts'
 import Ajv from 'ajv'
 import { schema, initialScene, migrateScene } from '../../packages/scene-contract/index.ts'
 import { viewerScene } from '../../packages/scene-contract/visibility.ts'
-import { checkProjectResources, compileProject, parseProjectDocument } from '../../packages/project-contract/index.ts'
+import { checkProjectResources, compileProject, initialCamera, parseProjectDocument, projectPages, selectReleasePages } from '../../packages/project-contract/index.ts'
 import { bindSiteTemplate, createSiteTemplate, parseSiteTemplate, siteTemplateContent, siteTemplateLimit } from '../../packages/project-contract/site-template.ts'
 import { refreshReadings } from '../studio/readings.ts'
 import { createOfflinePackage } from './offline.mjs'
@@ -558,10 +558,11 @@ export function openStore(dir, endpoint) {
     try {
       const document = parseProjectDocument(input)
       const resources = workResources()
-      if (document.page.template) {
+      if (document.page.template || document.additionalPages || document.page.initialBookmarkId) {
         const scene = document.page.widgets.find(widget => widget.sceneRef).sceneRef
         if (!Object.hasOwn(resources.scenes, scene)) fail(400, '作品场景不可用')
         const draftScene = draft(scene)
+        for (const page of projectPages(document)) initialCamera(page, document.siteTemplate?.bookmarks ?? draftScene.cameraBookmarks)
         resources.devices = Object.fromEntries(viewerScene(draftScene).bindings.map(binding =>
           [binding.deviceInstanceId, binding.deviceInstanceId]))
         if (document.siteTemplate) {
@@ -591,9 +592,10 @@ export function openStore(dir, endpoint) {
   }
   function listWorks(scene, owner) {
     return all('SELECT id,document FROM works WHERE owner=? ORDER BY updated DESC', owner).flatMap(row => {
-      const { page, revision } = JSON.parse(row.document)
+      const { page, additionalPages, revision } = JSON.parse(row.document)
       const sceneRef = page.widgets.find(widget => widget.sceneRef)?.sceneRef
-      return sceneRef && (!scene || sceneRef === scene) ? [{ id: row.id, page: page.id, sceneRef, revision }] : []
+      const pageNames = additionalPages && [page, ...additionalPages].map(item => item.name ?? item.id)
+      return sceneRef && (!scene || sceneRef === scene) ? [{ id: row.id, page: page.id, sceneRef, revision, ...(pageNames && { pageNames }) }] : []
     })
   }
   function readWork(id, owner) {
@@ -657,7 +659,7 @@ export function openStore(dir, endpoint) {
     result.offline = audience.offline === true
     return result
   }
-  function publishWork(workId, owner, expected, digest, expires, audience) {
+  function publishWork(workId, owner, expected, digest, expires, audience, entryPageId, pageIds) {
     if (!Number.isInteger(expected) || expected < 0) fail(400, '作品 revision 不匹配')
     const current = readWork(workId, owner)
     if (current.document.revision !== expected) fail(409, '作品版本已变化，请重新读取')
@@ -669,7 +671,7 @@ export function openStore(dir, endpoint) {
       if (!row) fail(404, '作品不存在')
       if (row.revision !== expected) fail(409, '作品版本已变化，请重新读取')
       const document = validWorkDocument(JSON.parse(row.document))
-      if (document.page.template && (!access.fields || !Object.keys(access.fields).length ||
+      if ((document.page.template || document.additionalPages) && (!access.fields || !Object.keys(access.fields).length ||
           Object.keys(access.devices).some(device => !Object.hasOwn(access.fields, device))))
         fail(400, '请为每台受众设备授权有效字段')
       if (document.siteTemplate) {
@@ -681,10 +683,11 @@ export function openStore(dir, endpoint) {
       }
       let publicDocument
       try {
-        const viewport = document.page.widgets.find(widget => widget.sceneRef)
-        const bookmarks = document.page.terminalLoop?.enabled ?
+        const selected = selectReleasePages(document, entryPageId, pageIds)
+        const viewport = selected.page.widgets.find(widget => widget.sceneRef)
+        const bookmarks = selected.page.terminalLoop?.enabled || projectPages(selected).some(page => page.initialBookmarkId) ?
           document.siteTemplate?.bookmarks ?? draft(viewport.sceneRef).cameraBookmarks : undefined
-        publicDocument = compileProject(document, access, bookmarks)
+        publicDocument = compileProject(selected, access, bookmarks)
       } catch (error) {
         fail(400, '受众清单无效：' + error.message)
       }
@@ -705,10 +708,12 @@ export function openStore(dir, endpoint) {
   }
   function workHistory(workId, owner) {
     readWork(workId, owner)
-    return all(`SELECT r.id,r.revision,r.expires,r.revoked,d.release IS NOT NULL AS restorable
+    return all(`SELECT r.id,r.revision,r.expires,r.revoked,d.release IS NOT NULL AS restorable,
+        CASE WHEN json_array_length(r.document,'$.additionalPages')>0
+          THEN coalesce(json_extract(r.document,'$.page.name'),json_extract(r.document,'$.page.id')) END AS entry
       FROM work_releases r LEFT JOIN work_release_drafts d ON d.release=r.id
       WHERE r.work=? AND r.owner=? ORDER BY r.rowid`, workId, owner)
-      .map((row, index) => ({ ...row, number: index + 1 })).reverse()
+      .map(({ entry, ...row }, index) => ({ ...row, number: index + 1, ...(entry && { entry }) })).reverse()
   }
   function restoreWork(workId, owner, releaseId, revision) {
     const row = get(`SELECT d.document FROM work_release_drafts d JOIN work_releases r ON r.id=d.release
@@ -726,10 +731,15 @@ export function openStore(dir, endpoint) {
     if (!row) fail(403, '作品发布不存在、已过期或已撤销')
     return { digest: row.digest, expires: row.expires, document: JSON.parse(row.document) }
   }
+  function entryManifest(id) {
+    const { additionalPages, ...entry } = workRelease(id).document
+    return entry
+  }
   function revokeWorkRelease(id, owner) {
-    const result = run('UPDATE work_releases SET revoked=1 WHERE id=? AND owner=?', id, owner)
-    if (result.changes !== 1) fail(404, '作品发布不存在')
-    return { ok: true }
+    const row = get(`UPDATE work_releases SET revoked=1 WHERE id=? AND owner=?
+      RETURNING json_array_length(document,'$.additionalPages') AS extraPages`, id, owner)
+    if (!row) fail(404, '作品发布不存在')
+    return { ok: true, realtimeClear: row.extraPages > 0 }
   }
   function createTerminal(release, owner, label, until, pairDigest) {
     const row = get('SELECT id,expires FROM work_releases WHERE id=? AND owner=? AND revoked=0 AND expires>?',release,owner,Date.now())
@@ -786,12 +796,14 @@ export function openStore(dir, endpoint) {
     const document = validWorkDocument(current.document)
     const sceneIds = new Set()
     const deviceIds = new Set()
-    for (const widget of document.page.widgets) {
-      if (widget.sceneRef) sceneIds.add(widget.sceneRef)
-      if (widget.deviceRef) deviceIds.add(widget.deviceRef)
-      for (const ref of widget.deviceRefs ?? []) deviceIds.add(ref)
+    for (const page of projectPages(document)) {
+      for (const widget of page.widgets) {
+        if (widget.sceneRef) sceneIds.add(widget.sceneRef)
+        if (widget.deviceRef) deviceIds.add(widget.deviceRef)
+        for (const ref of widget.deviceRefs ?? []) deviceIds.add(ref)
+      }
+      for (const rule of page.rules) for (const action of rule.do) if (action.deviceRef) deviceIds.add(action.deviceRef)
     }
-    for (const rule of document.page.rules) for (const action of rule.do) if (action.deviceRef) deviceIds.add(action.deviceRef)
     const access = {
       scenes: Object.fromEntries([...sceneIds].sort().map((id, index) => [id, 'preview-scene-' + (index + 1)])),
       devices: Object.fromEntries([...deviceIds].sort().map((id, index) => [id, 'preview-device-' + (index + 1)])),
@@ -799,7 +811,8 @@ export function openStore(dir, endpoint) {
     return {
       preview: true,
       capabilities: { offline: false, telemetry: false, models: false },
-      document: compileProject(document, access, document.siteTemplate?.bookmarks),
+      document: compileProject(document, access, document.siteTemplate?.bookmarks ??
+        (projectPages(document).some(page => page.initialBookmarkId) ? draft([...sceneIds][0]).cameraBookmarks : undefined)),
     }
   }
   function copyWork(workId, owner, expected) {
@@ -1017,7 +1030,8 @@ export function openStore(dir, endpoint) {
     const release = workRelease(releaseId)
     const manifest = {
       format: 'work-offline@1',
-      project: release.document,
+      project: entryManifest(releaseId),
+      ...(release.document.additionalPages && { notice: '多页面作品的离线包仅包含发布入口页' }),
       scene: workReleaseSceneView(releaseId),
     }
     const models = all("SELECT internal_id,public_id FROM work_release_resources WHERE release=? AND kind='asset' ORDER BY public_id", releaseId)
@@ -1028,7 +1042,7 @@ export function openStore(dir, endpoint) {
   return {
     check,source,publicCards,
     createWork,listWorks,readWork,saveWork,publishWork,workHistory,restoreWork,workRelease,isWorkReleaseActive,revokeWorkRelease,previewWork,copyWork,
-    exportSiteTemplate,importSiteTemplate,siteTemplateTargets,
+    exportSiteTemplate,importSiteTemplate,siteTemplateTargets,entryManifest,
     createTerminal,terminals,terminal,isTerminalActive,pairTerminal,renewTerminal,revokeTerminal,
     workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,workReleaseTelemetryScene,workReleaseEvent,createWorkOffline,
     deviceProfiles,devices,addDeviceProfile,addDevice,

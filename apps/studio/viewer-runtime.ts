@@ -170,6 +170,11 @@ export function createViewerRuntime(options: {
 
   return {
     open,
+    revoke() {
+      generation++
+      stopStream()
+      patch({ doc: undefined, values: {}, selected: '', message: '访问已失效，请检查分享权限或重新打开链接' })
+    },
     select(id: string, expected = generation) {
       if (!current(expected) || !state.doc) return
       patch({ selected: id })

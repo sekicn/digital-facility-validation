@@ -7,7 +7,7 @@ import { labels, type Readings } from '../../packages/data-contract'
 import Canvas from './Canvas.vue'
 import TerminalPlayback from './TerminalPlayback.vue'
 import type { ProjectPublicManifest } from '../../packages/project-contract'
-import { moveFrame, titleOf } from './work-layout'
+import { arrange, moveFrame, titleOf } from './work-layout'
 import { createViewerQuery, formatViewerValue, viewerStatusLabel } from './viewer-query'
 import { isLiveMetric, metricFields } from './metric-layer'
 import { formatLedgerTime, ledgerReadingValue } from './device-ledger'
@@ -18,22 +18,27 @@ const props = defineProps<{
   editing: boolean; widgetId?: string; bindings?: Record<string,string>
   terminalLoop?: ProjectPublicManifest['terminalLoop']
   terminalStatus?: string
+  readerStatus?: string
+  multiLayout?: boolean
+  initialCamera?: Scene['defaultCamera']
 }>()
 const emit = defineEmits<{ choose: [id:string]; select: [id:string]; move: [id:string,box:Frame] }>()
 const host = ref<HTMLElement>()
 const board = ref<HTMLElement>()
 const canvas = ref<InstanceType<typeof Canvas>>()
 const scale = ref(1)
-const active = computed(() => activePage(props.page))
+const active = computed(() => activePage(props.page.template ? props.page :
+  arrange({ projectSchema:1, modules:[], page:props.page }, 'overlay').page))
 const frames = computed(() => active.value.widgets.filter(w => w.frame))
 const terminal = computed(() => props.terminalStatus !== undefined)
-const narrow = ref(terminal.value && window.innerWidth <= 768)
+const responsive = computed(() => terminal.value || props.readerStatus !== undefined)
+const narrow = ref(responsive.value && window.innerWidth <= 768)
 const showScene = ref(false)
 const expanded = ref('')
 const degraded = computed(() => terminal.value && !!canvas.value && canvas.value.renderState !== 'ready')
 const stacked = computed(() => narrow.value || degraded.value)
 const visibleFrames = computed(() => stacked.value
-  ? frames.value.filter(widget => widget.sceneRef && (!narrow.value || showScene.value))
+  ? frames.value.filter(widget => widget.sceneRef && (!terminal.value || !narrow.value || showScene.value))
   : frames.value)
 const query = computed(() => createViewerQuery(props.doc))
 const triggered = ref('')
@@ -41,7 +46,7 @@ const popup = ref<{id:string; node:string; left:number; top:number}>()
 const dialog = computed(() => active.value.widgets.find(w => w.id === popup.value?.id))
 // Pin projections and frame positions are both in unscaled viewport pixels.
 const tagLayout = computed(() => {
-  if (!terminal.value) return
+  if (!terminal.value && !props.multiLayout) return
   const scene = frames.value.find(widget => widget.sceneRef)
   if (!scene?.frame) return
   const origin = position(scene.frame)
@@ -52,7 +57,7 @@ const tagLayout = computed(() => {
   if (popup.value) obstacles.push({ ...popup.value, width: 472, height: 448 })
   return {
     compact: narrow.value,
-    top: scene.title && !narrow.value ? 88 : 0,
+    top: (scene.title || props.editing) && !narrow.value ? 88 : 0,
     bottom: props.terminalLoop ? (narrow.value ? 56 : 100) : 0,
     obstacles: narrow.value ? [] : obstacles.map(box => ({
       ...box, left: box.left - origin.left, top: box.top - origin.top,
@@ -164,6 +169,16 @@ watch(() => props.editing, editing => {
   }
 })
 watch(() => props.page, () => { popup.value = undefined })
+watch(() => props.page.id, () => {
+  origin = undefined
+  drag.value = undefined
+  triggered.value = ''
+  expanded.value = ''
+  emit('select', '')
+})
+watch([() => props.page.id, () => props.initialCamera], () => {
+  canvas.value?.applyView(props.initialCamera ?? props.doc.defaultCamera)
+}, { flush: 'post' })
 watch(stacked, () => { popup.value = undefined })
 function escape(event: KeyboardEvent) {
   if (event.key === 'Escape' && popup.value) {
@@ -172,7 +187,7 @@ function escape(event: KeyboardEvent) {
   }
 }
 const observer = new ResizeObserver(([{contentRect}]) => {
-  narrow.value = terminal.value && contentRect.width <= 768
+  narrow.value = responsive.value && contentRect.width <= 768
   scale.value = Math.min(contentRect.width / design.width, contentRect.height / design.height)
 })
 onMounted(() => {
@@ -208,21 +223,21 @@ function style(widget: ProjectWidget) {
 }
 </script>
 <template>
-  <div class="work-host" ref="host" :data-scale="scale" :data-selected="selected"
-    :class="{'terminal-stage':terminal, 'terminal-stack':stacked, 'terminal-degraded':degraded}">
+  <div class="work-host" ref="host" :data-scale="scale" :data-selected="selected" :data-page="page.id"
+    :class="{'terminal-stage':terminal || multiLayout, 'terminal-stack':stacked, 'terminal-degraded':degraded}">
     <div class="work-board dcim-main" ref="board" :style="stacked ? {} : {transform:'translate(-50%, -50%) scale('+scale+')'}">
       <div v-if="stacked" class="terminal-heading">
-        <div>受管终端 · 只读 <span role="status">{{ terminalStatus }}</span></div>
-        <button v-if="narrow && frames.some(w => w.sceneRef)" :aria-expanded="showScene" @click="showScene = !showScene">
+        <div>{{ terminal ? '受管终端' : page.name ?? page.id }} · 只读 <span role="status">{{ terminalStatus ?? readerStatus }}</span></div>
+        <button v-if="terminal && narrow && frames.some(w => w.sceneRef)" :aria-expanded="showScene" @click="showScene = !showScene">
           <Box/>{{ showScene ? '收起' : '开启' }} 3D
         </button>
       </div>
-      <div v-for="widget in visibleFrames" :key="widget.id" class="work-widget" :style="stacked ? {} : style(widget)"
+      <div v-for="widget in visibleFrames" :key="widget.sceneRef ? 'viewport' : page.id+'.'+widget.id" class="work-widget" :style="stacked ? {} : style(widget)"
         :class="{chosen:editing && widget.id===widgetId, quiet:widget.surface==='quiet', space:widget.sceneRef}"
         :data-widget="widget.id" @pointerdown.capture="editing && emit('choose',widget.id)">
         <Canvas v-if="widget.sceneRef" :ref="el=>canvas=el as InstanceType<typeof Canvas> | undefined" :nodes="query.visibleNodes" :selected="selected"
           :terminal-layout="tagLayout"
-          :camera="doc.defaultCamera" :environment="doc.environment" :prefix="prefix" :readings="readings" :captions="captions"
+          :camera="initialCamera ?? doc.defaultCamera" :environment="doc.environment" :prefix="prefix" :readings="readings" :captions="captions"
           presentation story-active @pick="id=>dispatch(widget,'tap',id)" @double-pick="(id,e)=>dispatch(widget,'doubleTap',id,e)"/>
         <TerminalPlayback v-if="widget.sceneRef && terminalLoop && canvas && !degraded && (canvas.assetState === 'ready' || canvas.assetState === 'partial')"
           :stations="terminalLoop" :canvas="canvas"/>

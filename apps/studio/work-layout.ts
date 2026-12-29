@@ -1,6 +1,6 @@
 import {
   design, frameOrigin, position, widgetModule,
-  type Frame, type ProjectDocument, type ProjectWidget, type ProjectModule, type TemplateId,
+  type Frame, type ProjectDocument, type ProjectPage, type ProjectWidget, type ProjectModule, type TemplateId,
 } from '../../packages/project-contract/index.ts'
 
 export const templateNames = {
@@ -55,6 +55,20 @@ export function arrange(document: ProjectDocument, id: TemplateId) {
     return { ...widget, frame: { ...box, z: box.z + count } }
   })
   return { ...document, page: { ...page, widgets, template: { id, version: 1 as const } } }
+}
+
+export function copyPage(source: ProjectPage, id: string, name: string): ProjectPage {
+  const page = structuredClone(source)
+  const ids = new Map(page.widgets.map((widget, index) => [widget.id, id + '-w' + (index + 1)]))
+  for (const widget of page.widgets) widget.id = ids.get(widget.id)!
+  for (const rule of page.rules) {
+    const [from, event] = rule.on.split('.')
+    rule.on = ids.get(from) + '.' + event
+    for (const action of rule.do) {
+      if (action.action !== 'select') action.target = ids.get(action.target)!
+    }
+  }
+  return { ...page, id, name }
 }
 
 export function newWork(sceneRef: string): ProjectDocument {

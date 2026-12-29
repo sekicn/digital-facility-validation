@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { createApp } from '../apps/server/index.mjs'
 import { newWork } from '../apps/studio/work-layout.ts'
 
-export async function siteFixture(t, source = false) {
+export async function siteFixture(t, source = false, { configure, env = {} } = {}) {
   const label = source ? 'SENTINEL-A' : '站点乙'
   const owner = 'owner-' + randomUUID()
   const secret = 'credential-' + randomUUID()
@@ -35,7 +35,9 @@ export async function siteFixture(t, source = false) {
   await once(telemetry, 'listening')
   const url = 'http://127.0.0.1:' + telemetry.address().port + endpoint
   const dir = mkdtempSync(join(tmpdir(), 'site-template-'))
-  const app = await createApp({ OWNER_KEY: owner, STORAGE: dir, TEST_ENDPOINT: url, TEST_KEY: secret, POLL_MS: '2000' })
+  const settings = { ...env, OWNER_KEY: owner, STORAGE: dir, TEST_ENDPOINT: url, TEST_KEY: secret, POLL_MS: '2000' }
+  const app = await createApp(settings)
+  configure?.(app, settings)
   const base = await app.listen({ host: '127.0.0.1', port: 0 })
   t.after(async () => {
     await app.close()

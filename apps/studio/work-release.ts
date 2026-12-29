@@ -9,6 +9,7 @@ interface WorkNode extends Model {
 export interface WorkManifest extends Manifest {
   workRules?: ProjectRule[]
   workPage?: ProjectPublicManifest['page']
+  additionalPages?: ProjectPublicManifest['additionalPages']
   terminalLoop?: ProjectPublicManifest['terminalLoop']
 }
 
@@ -46,7 +47,8 @@ export function workManifest(project: ProjectPublicManifest, view: WorkSceneView
     cards: view.cards,
     workRules: project.page.rules,
     ...(project.terminalLoop && { terminalLoop: project.terminalLoop }),
-    ...(project.page.template && { workPage: project.page }),
+    ...((project.page.template || project.page.initialCamera || project.additionalPages) && { workPage: project.page }),
+    ...(project.additionalPages && { additionalPages: project.additionalPages }),
   }
 }
 
