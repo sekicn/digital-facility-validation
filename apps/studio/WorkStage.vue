@@ -125,7 +125,7 @@ function rows(widget: ProjectWidget) {
 }
 function empty(widget: ProjectWidget) {
   if (widget.type === 'attention@1' && nodes(widget).length) {
-    return nodes(widget).every(node => readings.value[node.id].quality === 'live') ? '当前无异常' : '— 等待有效数据'
+    return nodes(widget).every(node => readings.value[node.id].quality === 'live') ? (props.multiScene ? '当前楼层无异常' : '当前无异常') : '— 等待有效数据'
   }
   if (widget.input === 'event.device') return '— 等待触发'
   if (widget.input === 'selection.device') return '— 请选择设备'
@@ -268,7 +268,7 @@ function style(widget: ProjectWidget) {
         <div v-if="!stacked && (editing || !widget.sceneRef || widget.title)" class="work-caption" :class="{draggable:editing}"
           @pointerdown="editing && start($event,widget)" @pointermove="move($event,widget)" @pointerup="finish"
           @pointercancel="drag=undefined">
-          {{ titleOf(widget) }} <GripHorizontal v-if="editing"/>
+          {{ widget.type === 'attention@1' && multiScene ? '当前楼层异常' : titleOf(widget) }} <GripHorizontal v-if="editing"/>
         </div>
         <template v-if="!widget.sceneRef">
           <div class="work-readings">

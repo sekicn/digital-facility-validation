@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { ArrowLeft, MapPin, MapPinOff, Search } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ArrowLeft, ChevronLeft, ChevronRight, ClipboardList, MapPin, MapPinOff, Search } from 'lucide-vue-next'
 import { labels, type Readings } from '../../packages/data-contract'
 import { pageScene, type PublicLocation, type PublicPage } from '../../packages/project-contract'
 import { formatViewerValue, viewerStatusLabel } from './viewer-query'
 import { sceneManifest, workReadings, type WorkManifest, type WorkSceneView } from './work-release'
-import { buildMultiSceneAttention, filterMultiSceneDevices } from './multi-scene-attention'
+import { buildMultiSceneAttention, buildMultiSceneInspection, filterMultiSceneDevices } from './multi-scene-attention'
+import { inspectionIndex } from './inspection'
 import WorkStage from './WorkStage.vue'
 
 const props = defineProps<{ doc:WorkManifest; values:Readings; status:string; prefix:string }>()
@@ -35,8 +36,27 @@ function snapshot() {
   }
 }
 type Context = ReturnType<typeof snapshot>
-type Intent = { page: PublicPage; location?:PublicLocation; back?:Context }
+type Intent = { page: PublicPage; location?:PublicLocation; back?:Context; restoreHistory?:Context[]; inspectionDevice?:string }
 const history = shallowRef<Context[]>([])
+const inspectionActive = ref(false)
+const inspectionId = ref('')
+const inspectionLastIndex = ref(0)
+const inspectionInterrupted = ref(false)
+const inspectionOrigin = shallowRef<{ context:Context; history:Context[] }>()
+const inspectionQueue = computed(() => buildMultiSceneInspection(devices.value))
+const inspectionCurrent = computed(() => devices.value.find(item => item.id === inspectionId.value))
+const inspectionCurrentIndex = computed(() => inspectionInterrupted.value ? -1 : inspectionQueue.value.findIndex(item => item.id === inspectionId.value))
+const inspectionIssue = computed(() => inspectionCurrentIndex.value >= 0 ? inspectionQueue.value[inspectionCurrentIndex.value]?.event?.issues[0] : undefined)
+watch(inspectionQueue, queue => {
+  if (!inspectionActive.value || !inspectionId.value) return
+  const index = queue.findIndex(item => item.id === inspectionId.value)
+  if (index >= 0) {
+    inspectionLastIndex.value = index
+    return
+  }
+  inspectionInterrupted.value = true
+  inspectionLastIndex.value = Math.min(inspectionLastIndex.value, Math.max(0, queue.length - 1))
+})
 const pending = shallowRef<Intent>()
 const failed = shallowRef<Intent>()
 const progress = ref('')
@@ -48,12 +68,47 @@ function cancel() {
   failed.value = undefined
 }
 onBeforeUnmount(cancel)
+function startInspection() {
+  if (inspectionActive.value || !inspectionQueue.value.length) return
+  inspectionOrigin.value = { context:snapshot(), history:[...history.value] }
+  inspectionActive.value = true
+  inspectionId.value = ''
+  inspectionLastIndex.value = 0
+  inspectionInterrupted.value = false
+  locate(inspectionQueue.value[0].id)
+}
+function moveInspection(offset:number) {
+  if (!inspectionActive.value || !inspectionQueue.value.length) return
+  const currentIndex = inspectionCurrentIndex.value
+  if (currentIndex < 0 && offset < 0) return
+  const index = currentIndex < 0 ? inspectionIndex(inspectionQueue.value, '', inspectionLastIndex.value) :
+    inspectionIndex(inspectionQueue.value, inspectionId.value, inspectionLastIndex.value, offset)
+  if (index < 0) return
+  const item = inspectionQueue.value[index]
+  locate(item.id)
+}
+function exitInspection() {
+  if (!inspectionActive.value) return
+  const origin = inspectionOrigin.value
+  inspectionActive.value = false
+  inspectionId.value = ''
+  inspectionInterrupted.value = false
+  inspectionOrigin.value = undefined
+  const target = pages.find(item => item.id === origin?.context.pageId)
+  if (origin && target) void navigate({page:target, back:origin.context, restoreHistory:origin.history})
+}
 function locate(id:string) {
   const item = devices.value.find(candidate=>candidate.id===id)
   if (item?.location && item.floor) {
-    void navigate({page:item.floor,location:item.location})
+    void navigate({page:item.floor,location:item.location,inspectionDevice:inspectionActive.value ? id : undefined})
   } else {
     cancel()
+    if (inspectionActive.value) {
+      const index = inspectionQueue.value.findIndex(candidate => candidate.id === id)
+      inspectionId.value = id
+      inspectionInterrupted.value = index < 0
+      if (index >= 0) inspectionLastIndex.value = index
+    }
     selected.value = ''
     detail.value = id
   }
@@ -61,7 +116,7 @@ function locate(id:string) {
 async function navigate(intent:Intent) {
   cancel()
   const from = snapshot()
-  const {page:target,location,back} = intent
+  const {page:target,location,back,restoreHistory,inspectionDevice} = intent
   const scene = pageScene(target)
   const controller = new AbortController()
   request = controller
@@ -86,7 +141,7 @@ async function navigate(intent:Intent) {
     }
     if (signal.aborted) return
     // History changes only at commit. A failed return can be retried from the same view.
-    history.value = back ? history.value.slice(0,-1) : [...history.value.slice(-19),from]
+    history.value = restoreHistory ?? (back ? history.value.slice(0,-1) : inspectionActive.value ? history.value : [...history.value.slice(-19),from])
     current.value = next
     filter.value = back?.filter ?? (sameScene ? filter.value : '')
     attentionOnly.value = back?.attention ?? (sameScene ? attentionOnly.value : false)
@@ -94,6 +149,12 @@ async function navigate(intent:Intent) {
     if (signal.aborted) return
     selected.value = node
     detail.value = location?.deviceRef ?? back?.detail ?? ''
+    if (inspectionActive.value && inspectionDevice) {
+      const index = inspectionQueue.value.findIndex(item => item.id === inspectionDevice)
+      inspectionId.value = inspectionDevice
+      inspectionInterrupted.value = index < 0
+      if (index >= 0) inspectionLastIndex.value = index
+    }
     await nextTick()
     if (signal.aborted) return
     if (directory.value) directory.value.scrollTop = back?.scroll ?? 0
@@ -114,6 +175,13 @@ function goBack() {
   const target = pages.find(item=>item.id===back?.pageId)
   if (target && back) void navigate({page:target,back})
 }
+function escape(event:KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || !inspectionActive.value) return
+  event.preventDefault()
+  exitInspection()
+}
+onMounted(() => window.addEventListener('keydown', escape))
+onBeforeUnmount(() => window.removeEventListener('keydown', escape))
 </script>
 <template>
   <nav class="work-pages" aria-label="作品页面">
@@ -124,8 +192,35 @@ function goBack() {
   <div class="floor-reader">
     <aside class="floor-directory">
       <button type="button" class="attention-toggle" :aria-pressed="attentionOnly" @click="attentionOnly = !attentionOnly">
-        当前异常 <small>{{ attentionCount }}</small>
+        跨层当前异常 <small>{{ attentionCount }}</small>
       </button>
+      <button v-if="!inspectionActive" type="button" class="inspection-start" :disabled="!inspectionQueue.length" @click="startInspection">
+        <ClipboardList/> 开始巡检
+      </button>
+      <section v-else class="inspection-panel" aria-label="跨层异常巡检" :data-inspection="inspectionCurrent?.id ?? ''">
+        <div class="inspection-heading">
+          <span aria-live="polite" aria-atomic="true">巡检第 {{ inspectionCurrentIndex >= 0 ? inspectionCurrentIndex + 1 : '—' }} / {{ inspectionQueue.length }} 项</span>
+          <strong>{{ inspectionCurrent?.floor?.name ?? '位置未配置' }} · {{ inspectionCurrent?.name }}</strong>
+        </div>
+        <p v-if="!inspectionQueue.length" class="inspection-empty" role="status">当前无异常</p>
+        <p v-else-if="inspectionInterrupted" class="inspection-notice" role="status">当前项已恢复或发生变化，未自动切换，请显式继续。</p>
+        <template v-else-if="inspectionIssue">
+          <div class="inspection-badges">
+            <span :data-status="inspectionIssue.value.status">{{ inspectionIssue.value.status === 'critical' ? '严重' : inspectionIssue.value.status === 'warning' ? '告警' : '数据异常' }}</span>
+            <span :data-quality="inspectionIssue.value.quality">{{ labels[inspectionIssue.value.quality] }}</span>
+          </div>
+          <p class="inspection-reading" :data-status="inspectionIssue.value.status" :data-quality="inspectionIssue.value.quality">
+            {{ inspectionIssue.measurement }} · {{ inspectionIssue.cause }}
+          </p>
+        </template>
+        <div class="inspection-actions">
+          <button :disabled="inspectionCurrentIndex <= 0" @click="moveInspection(-1)"><ChevronLeft/>上一项</button>
+          <button :disabled="!inspectionQueue.length || (inspectionCurrentIndex >= 0 && inspectionCurrentIndex >= inspectionQueue.length - 1)" @click="moveInspection(1)">
+            {{ inspectionInterrupted ? '继续巡检' : '下一项' }}<ChevronRight/>
+          </button>
+          <button class="inspection-end" @click="exitInspection">退出巡检</button>
+        </div>
+      </section>
       <h2>设备定位 <small>{{ matches.length }} / {{ devices.length }}</small></h2>
       <label><Search/><input type="search" v-model="filter" aria-label="筛选设备" placeholder="名称、授权编号或楼层"/></label>
       <div ref="directory" class="floor-list">
@@ -180,6 +275,22 @@ small,.floor-detail span { font-size:13px; color:#a7bdd1; }
 .attention-toggle { align-self:flex-start; display:flex; align-items:center; gap:8px; padding:7px 10px; border:1px solid #3b627c; border-radius:6px; background:#14283a; color:#bcecff; }
 .attention-toggle[aria-pressed=true] { border-color:#62daed; background:#17394e; }
 .attention-toggle small { margin-left:4px; }
+.inspection-start { display:flex; align-items:center; justify-content:center; gap:8px; padding:8px 12px; border:1px solid #3b627c; border-radius:6px; background:#17394e; color:#bcecff; }
+.inspection-start:disabled { opacity:.45; }
+.inspection-start svg,.inspection-actions svg { width:16px; height:16px; }
+.inspection-panel { display:grid; gap:10px; padding:12px; border:1px solid #3b627c; border-radius:8px; background:#14283a; }
+.inspection-heading { display:grid; gap:5px; }
+.inspection-heading > span { font-size:12px; color:#91b5ca; }
+.inspection-heading strong { overflow-wrap:anywhere; }
+.inspection-badges { display:flex; gap:8px; }
+.inspection-badges span { padding:2px 7px; border-radius:4px; background:#22384c; color:#c4d8e8; font-size:12px; }
+.inspection-badges [data-status=critical] { color:#ffa79f; }
+.inspection-badges [data-status=warning] { color:#f2c879; }
+.inspection-reading,.inspection-notice,.inspection-empty { margin:0; font-size:13px; line-height:1.6; color:#c4d8e8; }
+.inspection-notice { color:#f2c879; }
+.inspection-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.inspection-actions button { display:flex; align-items:center; justify-content:center; gap:4px; padding:7px 8px; }
+.inspection-actions .inspection-end { grid-column:1/-1; border-color:#51677c; color:#c4d8e8; }
 .floor-list svg { margin-right:4px; vertical-align:middle; }
 .floor-list strong,.floor-detail b { color:#90e5ff; }
 .floor-directory .critical { color:#ffa79f; }
