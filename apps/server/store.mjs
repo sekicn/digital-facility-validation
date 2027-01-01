@@ -1119,10 +1119,11 @@ export function openStore(dir, endpoint, env = process.env) {
           label: main ? card?.label ?? '' : '',
           unit: main ? card?.unit ?? '' : '',
           precision: main ? card?.precision : undefined,
+          valueType: main ? binding.valueType : undefined,
           metricRef: main?.public_id,
           fields: granted.filter(field => field.internal_id !== 'value').map(field => {
             const definition = binding.fields[Number(field.internal_id.slice(6))]
-            return { id: field.public_id, label: definition.label, unit: definition.unit, precision: definition.precision }
+            return { id: field.public_id, label: definition.label, unit: definition.unit, precision: definition.precision, valueType: definition.valueType }
           }),
         }
       }
@@ -1255,7 +1256,7 @@ export function openStore(dir, endpoint, env = process.env) {
     },
     presets:()=>all('SELECT * FROM presets ORDER BY name').map(r=>({...r,binding:JSON.parse(r.binding)})),
     preset(name,binding){run('INSERT OR REPLACE INTO presets VALUES (?,?)',name,JSON.stringify(binding))},
-    sources:()=>all('SELECT id,label,mode,protocol,period,requires_secret,secret IS NOT NULL AS hasSecret FROM sources ORDER BY rowid'),
+    sources:()=>all('SELECT id,label,mode,protocol,period,requires_secret,secret IS NOT NULL AS hasSecret,history_endpoint IS NOT NULL AS hasHistory FROM sources ORDER BY rowid'),
     sourceConfig:id=>get('SELECT * FROM sources WHERE id=?',id),
     addSource({id,endpoint,label,mode,protocol,period,required,historyEndpoint}){
      if(get('SELECT id FROM sources WHERE endpoint=?',endpoint))fail(409,'此资源已登记')

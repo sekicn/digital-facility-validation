@@ -11,6 +11,9 @@ import { inspectionExportScope } from './work-inspection-download'
 import { projectAlertEventView, alertQualityLabel, alertSeverityLabel } from './alert-events-view'
 import { formatLedgerTime } from './device-ledger'
 import WorkStage from './WorkStage.vue'
+import Choice from './Choice.vue'
+import HistoryTrend from './HistoryTrend.vue'
+import { buildHistoryQuery, historyMetricOptions, type HistoryAggregation, type HistoryBody, type HistoryRange } from './history-view'
 
 const props = defineProps<{ doc:WorkManifest; values:Readings; status:string; prefix:string }>()
 const emit = defineEmits<{ revoke:[] }>()
@@ -28,6 +31,25 @@ const devices = computed(() => buildMultiSceneAttention(props.doc, props.values,
 const matches = computed(() => filterMultiSceneDevices(devices.value, filter.value, attentionOnly.value))
 const attentionCount = computed(() => devices.value.filter(item => item.event).length)
 const active = computed(() => devices.value.find(item=>item.id===detail.value))
+const trendAllowed = ref(false)
+const trendOpen = ref(false)
+const trendDevice = ref('')
+const trendMetric = ref('')
+const trendRange = ref<HistoryRange>('4h')
+const trendZone = ref('Asia/Shanghai')
+const trendInterval = ref('3600')
+const trendAggregation = ref<HistoryAggregation>('avg')
+const trendData = shallowRef<HistoryBody>()
+const trendLoading = ref(false)
+const trendError = ref('')
+const trendDialog = ref<HTMLDialogElement>()
+const trendDevices = computed(() => devices.value.filter(item => historyMetricOptions(item.card).length))
+const trendDeviceItem = computed(() => trendDevices.value.find(item => item.id === trendDevice.value))
+const trendMetrics = computed(() => trendDeviceItem.value ? historyMetricOptions(trendDeviceItem.value.card) : [])
+const activeTrendMetrics = computed(() => active.value ? historyMetricOptions(active.value.card) : [])
+let trendRequest:AbortController | undefined
+let trendGeneration = 0
+let trendCapabilityRequest:AbortController | undefined
 const alertAllowed = ref(false)
 const alertData = ref<Parameters<typeof projectAlertEventView>[0]>()
 const alertView = computed(() => alertData.value ? projectAlertEventView(alertData.value, devices.value, filter.value) : undefined)
@@ -98,6 +120,9 @@ function invalidateExport() {
   exportError.value = false
 }
 function cancel() {
+  closeTrend()
+  trendCapabilityRequest?.abort()
+  trendCapabilityRequest = undefined
   alertGeneration++
   alertRequest?.abort()
   alertRequest = undefined
@@ -235,6 +260,87 @@ async function downloadExport() {
     }
   }
 }
+function closeTrend() {
+  trendGeneration++
+  trendRequest?.abort()
+  trendRequest = undefined
+  trendLoading.value = false
+  trendData.value = undefined
+  trendError.value = ''
+  trendOpen.value = false
+  trendDialog.value?.close()
+}
+async function loadTrendCapability() {
+  const controller = new AbortController()
+  trendCapabilityRequest = controller
+  try {
+    const response = await fetch('/api/' + props.prefix + 'history/capability', { signal:controller.signal })
+    if (response.status === 401 || response.status === 403) {
+      trendAllowed.value = false
+      return emit('revoke')
+    }
+    if (!response.ok) throw Error('history-capability')
+    const access = await response.json()
+    if (!controller.signal.aborted) trendAllowed.value = access.available === true
+  } catch {
+    if (!controller.signal.aborted) trendAllowed.value = false
+  } finally {
+    if (trendCapabilityRequest === controller) trendCapabilityRequest = undefined
+  }
+}
+function openTrend(id:string) {
+  const device = devices.value.find(item => item.id === id)
+  if (!device) return
+  const metrics = historyMetricOptions(device.card)
+  if (!metrics.length) return
+  trendDevice.value = id
+  trendMetric.value = metrics[0].value
+  trendOpen.value = true
+  trendDialog.value!.showModal()
+  void loadTrend()
+}
+async function loadTrend() {
+  if (!trendOpen.value || !trendDevice.value || !trendMetric.value) return
+  const generation = ++trendGeneration
+  trendRequest?.abort()
+  const controller = new AbortController()
+  trendRequest = controller
+  trendData.value = undefined
+  trendError.value = ''
+  trendLoading.value = true
+  try {
+    const query = buildHistoryQuery({
+      device:trendDevice.value, metric:trendMetric.value, range:trendRange.value, now:Date.now(),
+      timeZone:trendZone.value, intervalSeconds:trendInterval.value, aggregation:trendAggregation.value,
+    })
+    const response = await fetch('/api/' + props.prefix + 'history?' + new URLSearchParams(query), { signal:controller.signal })
+    if (generation !== trendGeneration) return
+    if (response.status === 401 || response.status === 403) {
+      trendAllowed.value = false
+      closeTrend()
+      return emit('revoke')
+    }
+    if (!response.ok) throw Error(response.status === 409 ? '历史查询已更新，请重试' : response.status === 502 ? '历史数据契约无效' : '历史读取失败，请重试')
+    const body:HistoryBody = await response.json()
+    if (generation !== trendGeneration) return
+    trendData.value = body
+  } catch (error) {
+    if (generation === trendGeneration && !controller.signal.aborted) {
+      trendError.value = error instanceof Error ? error.message : '历史读取失败，请重试'
+    }
+  } finally {
+    if (generation === trendGeneration) {
+      trendLoading.value = false
+      trendRequest = undefined
+    }
+  }
+}
+watch([trendDevice,trendMetric,trendRange,trendZone,trendInterval,trendAggregation], () => {
+  if (trendOpen.value) void loadTrend()
+})
+watch(detail, id => {
+  if (trendOpen.value && id !== trendDevice.value) closeTrend()
+})
 function startInspection() {
   if (inspectionActive.value || !inspectionQueue.value.length) return
   inspectionOrigin.value = { context:snapshot(), history:[...history.value] }
@@ -352,6 +458,7 @@ function escape(event:KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('keydown', escape)
   void loadExportCapability()
+  void loadTrendCapability()
   void loadAlertEvents()
   alertTimer = window.setInterval(() => {
     if (!alertLoading.value) void loadAlertEvents()
@@ -454,6 +561,7 @@ onBeforeUnmount(() => {
           {{ field.label }} · {{ formatViewerValue(active.reading.fields?.[index]?.value ?? null,field.precision) }}
           {{ active.reading.fields?.[index]?.value == null ? '' : field.unit }}
         </span>
+        <button v-if="trendAllowed && activeTrendMetrics.length" class="history-open" type="button" @click="openTrend(active.id)">历史趋势</button>
       </section>
     </aside>
     <WorkStage ref="stage" :page="page" :doc="current" :values="values" :selected="selected" :editing="false"
@@ -467,6 +575,24 @@ onBeforeUnmount(() => {
       <button @click="navigate(failed)">重试</button><button @click="cancel">关闭</button>
     </div>
   </div>
+  <dialog ref="trendDialog" class="app-dialog history-dialog" aria-label="历史测点趋势" @cancel.prevent="closeTrend" @close="closeTrend">
+    <div class="history-header">
+      <div><h2>历史测点趋势</h2><small>{{ trendDeviceItem?.floor?.name ?? '位置未配置' }} · 固定秒桶 · 不插值</small></div>
+      <button type="button" @click="closeTrend">关闭</button>
+    </div>
+    <div class="history-controls">
+      <Choice label="设备" v-model="trendDevice" :options="trendDevices.map(item => ({value:item.id,label:item.name + ' · ' + item.id}))"/>
+      <Choice label="测点" v-model="trendMetric" :options="trendMetrics.map(item => ({value:item.value,label:item.label}))"/>
+      <Choice label="时间窗口" v-model="trendRange" :options="[{value:'4h',label:'最近 4 小时'},{value:'24h',label:'最近 24 小时'},{value:'7d',label:'最近 7 天'}]"/>
+      <Choice label="时区" v-model="trendZone" :options="[{value:'Asia/Shanghai',label:'Asia/Shanghai'},{value:'UTC',label:'UTC'}]"/>
+      <Choice label="粒度" v-model="trendInterval" :options="[{value:'60',label:'1 分钟'},{value:'900',label:'15 分钟'},{value:'3600',label:'1 小时'},{value:'86400',label:'1 天'}]"/>
+      <Choice label="聚合方式" v-model="trendAggregation" :options="[{value:'avg',label:'平均值'},{value:'min',label:'最小值'},{value:'max',label:'最大值'},{value:'last',label:'末值'}]"/>
+      <button type="button" class="history-refresh" :disabled="trendLoading" @click="loadTrend">{{ trendLoading ? '正在同步' : '刷新' }}</button>
+    </div>
+    <p v-if="trendLoading" class="history-loading" role="status"><progress/> 正在读取真实历史样本</p>
+    <p v-else-if="trendError" class="history-error" role="alert">{{ trendError }}</p>
+    <HistoryTrend v-else-if="trendData" :history="trendData"/>
+  </dialog>
 </template>
 <style scoped>
 .floor-reader { position:relative; flex:1; min-height:0; display:flex; background:#0c141f; color:#e6f2ff; }
@@ -508,7 +634,8 @@ small,.floor-detail span { font-size:13px; color:#a7bdd1; }
 .inspection-actions .inspection-end { grid-column:1/-1; border-color:#51677c; color:#c4d8e8; }
 .alert-events { display:grid; gap:10px; padding:12px 0; border-top:1px solid #2d4054; border-bottom:1px solid #2d4054; }
 .alert-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-.alert-heading h2 { font-size:15px; }
+.alert-heading h2 { font-size:15px; display:grid; gap:4px; }
+.alert-heading h2 small { margin:0; line-height:1.4; }
 .alert-refresh { flex:none; padding:5px 10px; font-size:12px; }
 .alert-refresh:disabled { opacity:.5; }
 .alert-sources { display:grid; gap:4px; font-size:12px; }
@@ -517,7 +644,7 @@ small,.floor-detail span { font-size:13px; color:#a7bdd1; }
 .alert-status { margin:0; font-size:12px; line-height:1.5; color:#a7bdd1; }
 .alert-status.stale { color:#f2c879; }
 .alert-status.error { color:#ffa79f; }
-.alert-list { overflow:auto; max-height:280px; display:grid; gap:6px; }
+.alert-list { overflow:auto; max-height:280px; display:grid; grid-auto-rows:minmax(min-content,max-content); align-content:start; gap:6px; }
 .alert-list button { display:grid; gap:4px; text-align:left; padding:10px 12px; border:1px solid #263d52; border-radius:6px; background:#132235; }
 .alert-list button[aria-pressed=true] { border-color:#55d6f5; background:#17394e; }
 .alert-event-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; }
@@ -534,6 +661,22 @@ small,.floor-detail span { font-size:13px; color:#a7bdd1; }
 .floor-detail b { font-size:24px; }
 .floor-status { position:absolute; z-index:10; top:12px; left:50%; transform:translateX(-50%); background:#1d3147; display:flex; gap:8px; align-items:center; padding:10px 16px; border:1px solid #43899c; border-radius:8px; box-shadow:0 6px 28px #0006; max-width:95%; overflow-wrap:anywhere; }
 progress { width:56px; accent-color:#62daed; }
+.history-open { justify-self:start; padding:7px 12px; border:1px solid #3b627c; border-radius:6px; background:#17394e; color:#bcecff; }
+.history-dialog { width:min(860px,96vw); max-height:92vh; overflow:auto; color:#e6f2ff; background:#101c2b; }
+.history-dialog h2 { display:block; font-size:18px; }
+.history-header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:14px; }
+.history-header small { display:block; margin-top:4px; }
+.history-controls { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; align-items:end; margin-bottom:14px; }
+.history-controls :deep(.choice) { min-width:0; }
+.history-controls :deep(.choice-anchor) { min-width:0; }
+.history-controls :deep(.choice-anchor input) { min-width:0; width:100%; }
+.history-refresh { min-height:36px; padding:6px 12px; }
+.history-refresh:disabled { opacity:.5; }
+.history-loading,.history-error { display:flex; align-items:center; gap:8px; padding:14px 0; }
+.history-error { color:#ffa79f; }
+@media(max-width:768px) {
+  .history-controls { grid-template-columns:1fr; }
+}
 @media(max-width:768px) {
   .floor-reader { flex-direction:column; }
   .floor-directory { width:100%; padding:8px 12px; gap:6px; max-height:43%; }

@@ -176,6 +176,20 @@ test('G4-3b authorized upstream alert events remain separate, interactive and tr
     assert.match(await page.locator('.attention-toggle').innerText(), /2/)
     assert.equal(await page.locator('.inspection-download').count(), 0)
     await shot(page, '02-alert-events')
+    const alertVisual = await section.evaluate(element => {
+      const heading = element.querySelector('h2')
+      const range = document.createRange()
+      range.selectNode(heading.firstChild)
+      const titleLines = range.getClientRects().length
+      const cards = [...element.querySelectorAll('.alert-list button')].map(button => ({
+        key: button.dataset.eventKey, clientHeight: button.clientHeight, scrollHeight: button.scrollHeight,
+        overflow: button.scrollHeight - button.clientHeight,
+      }))
+      return { titleLines, cards }
+    })
+    t.diagnostic('G4-4b alert visual baseline ' + JSON.stringify(alertVisual))
+    assert.equal(alertVisual.titleLines, 1)
+    assert.ok(alertVisual.cards.every(card => card.overflow <= 1))
 
     await page.getByLabel('筛选设备').fill('列头柜')
     await directory.locator('[data-device="' + locA.deviceRef + '"]').click()
@@ -187,7 +201,7 @@ test('G4-3b authorized upstream alert events remain separate, interactive and tr
     await section.locator('.alert-heading').filter({ hasText: '12 事件 · 3 设备' }).waitFor()
     assert.equal(await alertList.locator('button').count(), 10)
     const alertScroll = await alertList.evaluate(element => {
-      element.style.maxHeight = '90px'
+      element.style.maxHeight = '140px'
       const target = element.querySelector('[data-event-key="b-1"]')
       const container = element.getBoundingClientRect()
       const rect = target.getBoundingClientRect()

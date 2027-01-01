@@ -100,7 +100,7 @@ export type Model = Static<typeof model>
 export type Binding = Static<typeof binding>
 export type Manifest = Pick<Scene, 'name' | 'sceneId' | 'environment' | 'defaultCamera' | 'cameraBookmarks' | 'nodes' | 'revision'> & {
   metricSources?: Record<string, (number | null)[]>
-  cards:Record<string,Pick<Binding,'title'|'label'|'unit'|'note'|'precision'|'links'>&{displayAlias:string;fields?:Pick<NonNullable<Binding['fields']>[number],'label'|'unit'|'precision'>[]}>
+  cards:Record<string,Pick<Binding,'title'|'label'|'unit'|'note'|'precision'|'links'>&{displayAlias:string;valueType?:Binding['valueType'];fields?:Pick<NonNullable<Binding['fields']>[number],'label'|'unit'|'precision'|'valueType'>[]}>
   sceneVersionId: string|null
   test: boolean
 }

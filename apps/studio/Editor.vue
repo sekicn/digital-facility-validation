@@ -59,7 +59,7 @@ interface Workspace {
   actor:string
   assets: Asset[]
   source?: string
-  sources:{id:string,label:string,mode:'collection'|'device',protocol:'rest'|'mqtt'|'sse'|'ws',period:number,requires_secret:number,hasSecret:number}[]
+  sources:{id:string,label:string,mode:'collection'|'device',protocol:'rest'|'mqtt'|'sse'|'ws',period:number,requires_secret:number,hasSecret:number,hasHistory:number}[]
   presets:{name:string,binding:Binding}[]
   devices:DeviceInstance[]
   releases: { id: string; revoked: number; expires: number }[]
@@ -86,8 +86,11 @@ const sources=ref<Workspace['sources']>([]),presets=ref<Workspace['presets']>([]
 const devices=ref<DeviceInstance[]>([])
 const sourceDialog=ref<HTMLDialogElement>(),publishDialog=ref<HTMLDialogElement>()
 const defaultSource=ref('')
-const sourceForm=ref({endpoint:'',label:'',mode:'collection' as 'collection'|'device',protocol:'rest' as 'rest'|'mqtt'|'sse'|'ws',period:10000,required:false})
-watch(()=>sourceForm.value.protocol,(protocol)=>{if(['sse','ws'].includes(protocol))sourceForm.value.mode='collection'})
+const sourceForm=ref({endpoint:'',label:'',mode:'collection' as 'collection'|'device',protocol:'rest' as 'rest'|'mqtt'|'sse'|'ws',period:10000,required:false,historyEndpoint:''})
+watch(()=>sourceForm.value.protocol,(protocol)=>{
+ if(['sse','ws'].includes(protocol))sourceForm.value.mode='collection'
+ if(protocol!=='rest')sourceForm.value.historyEndpoint=''
+})
 const secret=ref(''),selectedSource=ref('')
 const releaseDays=ref(1)
 const validExpiry = computed(() => Number.isInteger(releaseDays.value) && releaseDays.value >= 1 && releaseDays.value <= 30)
@@ -127,9 +130,9 @@ async function togglePreview(){
  preview.value=true
 }
 async function addSource(){
- const {id}=await api<{id:string}>('manage/sources','POST',sourceForm.value)
+ const {id}=await api<{id:string}>('manage/sources','POST',{...sourceForm.value,historyEndpoint:sourceForm.value.historyEndpoint.trim()||undefined})
  selectedSource.value=id
- sourceForm.value={endpoint:'',label:'',mode:'collection',protocol:'rest',period:10000,required:false}
+ sourceForm.value={endpoint:'',label:'',mode:'collection',protocol:'rest',period:10000,required:false,historyEndpoint:''}
  await load()
 }
 async function setSecret(){
@@ -1275,6 +1278,10 @@ onBeforeUnmount(() => {
       <label>名称<input maxlength="80" v-model.trim="sourceForm.label"/></label>
       <Choice label="协议" v-model="sourceForm.protocol" :options="[{value:'rest',label:'REST 轮询'},{value:'mqtt',label:'MQTT 只读订阅'},{value:'sse',label:'上游 SSE'},{value:'ws',label:'上游 WebSocket'}] as const"/>
       <label>已批准资源<input v-model.trim="sourceForm.endpoint" :placeholder="sourceForm.protocol==='mqtt'?'mqtt://127.0.0.1:1883/devices/{deviceId}/telemetry':'https://service.example/devices'"/></label>
+      <template v-if="sourceForm.protocol==='rest'">
+        <label>历史 REST 端点（可选）<input v-model.trim="sourceForm.historyEndpoint" placeholder="https://service.example/history"/></label>
+        <small>仅接受部署白名单中的历史端点；留空表示无历史源。已有私密端点与凭据不会回填显示。</small>
+      </template>
       <Choice label="模式" v-model="sourceForm.mode" :options="[{value:'collection',label:'集合'},{value:'device',label:'单设备 / MQTT 主题设备',disabled:!['rest','mqtt'].includes(sourceForm.protocol)}] as const"/>
       <small v-if="sourceForm.protocol==='mqtt'">主题中的 {deviceId} 段映射外部设备 ID；Broker 只读用户名由部署白名单指定。</small>
       <label v-if="sourceForm.protocol==='rest'">轮询间隔（毫秒）<input type="number" min="2000" max="60000" step="100" v-model.number="sourceForm.period"/></label>
