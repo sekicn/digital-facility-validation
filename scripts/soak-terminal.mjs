@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -11,6 +11,7 @@ import { loopFixture } from '../tests/terminal-loop-fixture.mjs'
 import { newWork } from '../apps/studio/work-layout.ts'
 import {
   buildSoakEvents, validateSoakSchedule, assertNoMissedSamples, positiveLimit, createContinuityTracker,
+  assertLinuxHostConfig, evaluateLinuxMemorySafety, evaluateLinuxPowerSafety,
   evaluatePowerSafety, duTargets, sumDiskUsage, cleanupActions,
 } from './soak-plan.mjs'
 
@@ -21,6 +22,8 @@ if (full && process.env.SOAK_CONFIRM_24H !== '1') {
   console.error('正式 24 小时长跑不会自动开启：请确认隔离环境后设置 SOAK_CONFIRM_24H=1。')
   process.exit(2)
 }
+const hostProfile = process.env.SOAK_HOST_PROFILE || ''
+assertLinuxHostConfig({ platform: process.platform, profile: hostProfile, chromeBin: process.env.CHROME_BIN || '' })
 const durationMs = positiveLimit(process.env.SOAK_DURATION_MS || (full ? 86400000 : 150000), '长稳时长')
 if (durationMs < 30000 || (!full && durationMs > 300000) || (full && durationMs !== 86400000)) {
   throw Error('pilot 时长范围为 30–300 秒；正式长跑固定为 86400 秒')
@@ -89,15 +92,57 @@ function checkpoint(status) {
   renameSync(part, statePath)
   log('checkpoint', { status })
 }
-async function processMetrics() {
-  const [{ stdout: ps }, { stdout: du }, { stdout: df }, { stdout: pmset }, { stdout: memoryPressure }] = await Promise.all([
-    exec('ps', ['-eo', 'pid,ppid,rss,%cpu,command']),
-    exec('du', ['-sk', ...duTargets(workdir, evidence)]),
-    exec('df', ['-k', workdir]),
+function readLinuxPowerSupplies() {
+  return readdirSync('/sys/class/power_supply').map(name => {
+    const root = join('/sys/class/power_supply', name)
+    const type = readFileSync(join(root, 'type'), 'utf8').trim()
+    const onlinePath = join(root, 'online')
+    const online = existsSync(onlinePath) ? Number(readFileSync(onlinePath, 'utf8').trim()) : undefined
+    return { type, online }
+  })
+}
+function readLinuxCgroup() {
+  const records = readFileSync('/proc/self/cgroup', 'utf8').split('\n').filter(Boolean)
+  for (const record of records) {
+    const parts = record.split(':')
+    const hierarchy = parts[0]
+    const controllers = parts[1] ?? ''
+    const path = parts.slice(2).join(':')
+    if (hierarchy === '0' && controllers === '') {
+      const root = join('/sys/fs/cgroup', path)
+      const limit = readFileSync(join(root, 'memory.max'), 'utf8').trim()
+      return { version: 2, limit, ...(limit === 'max' ? {} : { usage: readFileSync(join(root, 'memory.current'), 'utf8').trim() }) }
+    }
+    if (controllers.split(',').includes('memory')) {
+      const root = join('/sys/fs/cgroup/memory', path)
+      const limit = readFileSync(join(root, 'memory.limit_in_bytes'), 'utf8').trim()
+      return { version: 1, limit, usage: readFileSync(join(root, 'memory.usage_in_bytes'), 'utf8').trim() }
+    }
+  }
+  return null
+}
+async function platformSafety() {
+  if (process.platform === 'linux') {
+    const memory = evaluateLinuxMemorySafety({ meminfo: readFileSync('/proc/meminfo', 'utf8'), cgroup: readLinuxCgroup() })
+    const power = evaluateLinuxPowerSafety(readLinuxPowerSupplies())
+    return {
+      ...memory, acConnected: power.acConnected, powerSource: power.powerSource,
+      allowed: memory.allowed && power.allowed, reason: power.allowed ? memory.reason : power.reason,
+    }
+  }
+  const [{ stdout: pmset }, { stdout: memoryPressure }] = await Promise.all([
     exec('pmset', ['-g', 'batt']),
     exec('memory_pressure', ['-Q']),
   ])
-  const power = evaluatePowerSafety({ pmsetOutput: pmset, memoryOutput: memoryPressure })
+  return evaluatePowerSafety({ pmsetOutput: pmset, memoryOutput: memoryPressure })
+}
+async function processMetrics() {
+  const [{ stdout: ps }, { stdout: du }, { stdout: df }, power] = await Promise.all([
+    exec('ps', ['-eo', 'pid,ppid,rss,%cpu,command']),
+    exec('du', ['-sk', ...duTargets(workdir, evidence)]),
+    exec('df', ['-k', workdir]),
+    platformSafety(),
+  ])
   if (!power.allowed) throw Error('资源停止：' + power.reason)
   const rows = ps.trim().split('\n').slice(1).map(line => {
     const [pid, ppid, rss, cpu] = line.trim().split(/\s+/, 4)
@@ -122,7 +167,12 @@ async function processMetrics() {
     nodeRssMiB: Number((process.memoryUsage().rss / 1048576).toFixed(1)),
     rssMiB: Number(rssMiB.toFixed(1)), cpuPercent: Number(cpuPercent.toFixed(1)), evidenceMiB: Number(evidenceMiB.toFixed(2)), freeMiB: Number(freeMiB.toFixed(0)),
     power,
-    sources: ['process.memoryUsage', 'ps -eo pid,ppid,rss,%cpu,command', 'du -sk', 'df -k', 'pmset -g batt', 'memory_pressure -Q'],
+    sources: [
+      'process.memoryUsage', 'ps -eo pid,ppid,rss,%cpu,command', 'du -sk', 'df -k',
+      ...(process.platform === 'linux'
+        ? ['/proc/meminfo', '/proc/self/cgroup', '/sys/fs/cgroup', '/sys/class/power_supply']
+        : ['pmset -g batt', 'memory_pressure -Q']),
+    ],
   }
 }
 async function checkResources() {
@@ -327,7 +377,7 @@ process.once('SIGINT', trap)
 process.once('SIGTERM', trap)
 let result = 'failed'
 try {
-  log('run.start', { mode, runId, durationMs, sampleMs, resume: !!previous, limits, viewport: [390, 844] })
+  log('run.start', { mode, runId, durationMs, sampleMs, resume: !!previous, limits, viewport: [390, 844], platform: process.platform, hostProfile })
   if (previous) log('continuity.resume', continuity.resume(previous))
   checkpoint('running')
   const fixtureT = { after: action => after.push(action) }

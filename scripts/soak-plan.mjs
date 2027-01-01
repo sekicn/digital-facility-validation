@@ -143,6 +143,83 @@ export function evaluatePowerSafety({ pmsetOutput, memoryOutput, minFreePercent 
   return { allowed: true, acConnected, memoryFreePercent, reason: '' }
 }
 
+export function assertLinuxHostConfig({ platform, profile, chromeBin }) {
+  if (platform !== 'linux') return true
+  if (profile !== 'isolated-linux') throw Error('Linux 长稳必须设置 SOAK_HOST_PROFILE=isolated-linux')
+  if (typeof chromeBin !== 'string' || !chromeBin.startsWith('/')) throw Error('Linux CHROME_BIN 必须为实际绝对路径')
+  return true
+}
+
+export function parseLinuxMeminfo(text) {
+  if (typeof text !== 'string') throw Error('Linux 内存信息缺失或非法')
+  function field(name) {
+    const match = text.match(new RegExp('^' + name + ':\\s+(\\d+)\\s+kB\\s*$', 'm'))
+    if (!match) throw Error('Linux 内存信息缺失或非法：' + name)
+    const bytes = Number(match[1]) * 1024
+    if (!Number.isSafeInteger(bytes)) throw Error('Linux 内存信息缺失或非法：' + name)
+    return bytes
+  }
+  const totalBytes = field('MemTotal')
+  const availableBytes = field('MemAvailable')
+  if (totalBytes <= 0 || availableBytes < 0 || availableBytes > totalBytes) throw Error('Linux 内存信息缺失或非法')
+  return { totalBytes, availableBytes }
+}
+
+function linuxCgroupConstraint(cgroup) {
+  if (cgroup == null) return { limited: false, version: null }
+  if (![1, 2].includes(cgroup.version)) throw Error('cgroup 内存约束非法：版本未知')
+  const rawLimit = typeof cgroup.limit === 'string' ? cgroup.limit.trim() : cgroup.limit
+  if (rawLimit === 'max' || (cgroup.version === 1 && Number(rawLimit) >= 2 ** 60)) {
+    return { limited: false, version: cgroup.version }
+  }
+  const limitBytes = Number(rawLimit)
+  const usageBytes = Number(cgroup.usage)
+  if (!Number.isSafeInteger(limitBytes) || limitBytes <= 0 || !Number.isSafeInteger(usageBytes) || usageBytes < 0) {
+    throw Error('cgroup 内存约束非法')
+  }
+  return {
+    limited: true, version: cgroup.version, limitBytes, usageBytes,
+    availableBytes: Math.max(0, limitBytes - usageBytes),
+  }
+}
+
+export function evaluateLinuxMemorySafety({ meminfo, cgroup = null, minFreePercent = 33 } = {}) {
+  const minimum = positiveLimit(minFreePercent, '最小可用内存百分比', 100)
+  try {
+    const host = parseLinuxMeminfo(meminfo)
+    const constraint = linuxCgroupConstraint(cgroup)
+    const hostPercent = host.availableBytes / host.totalBytes * 100
+    const cgroupPercent = constraint.limited ? constraint.availableBytes / constraint.limitBytes * 100 : 100
+    const memoryFreePercent = Math.min(hostPercent, cgroupPercent)
+    const availableBytes = constraint.limited ? Math.min(host.availableBytes, constraint.availableBytes) : host.availableBytes
+    const totalBytes = constraint.limited ? Math.min(host.totalBytes, constraint.limitBytes) : host.totalBytes
+    const allowed = memoryFreePercent >= minimum
+    return {
+      allowed, memoryFreePercent, memAvailableBytes: availableBytes, memTotalBytes: totalBytes,
+      hostMemAvailableBytes: host.availableBytes, hostMemTotalBytes: host.totalBytes,
+      cgroup: constraint, reason: allowed ? '' : '系统可用内存不足 ' + memoryFreePercent + '%',
+    }
+  } catch (error) {
+    return { allowed: false, memoryFreePercent: NaN, cgroup: { limited: false }, reason: error.message }
+  }
+}
+
+export function evaluateLinuxPowerSafety(supplies) {
+  const unknown = { allowed: false, acConnected: null, powerSource: 'unknown', reason: 'Linux 电源状态不可确认' }
+  if (!Array.isArray(supplies)) return unknown
+  if (!supplies.length) return { allowed: true, acConnected: null, powerSource: 'none', reason: '' }
+  let external = false
+  for (const supply of supplies) {
+    if (!supply || typeof supply.type !== 'string' || !supply.type.trim()) return unknown
+    if (supply.type.trim().toLowerCase() === 'battery') continue
+    const online = Number(supply.online)
+    if (online !== 0 && online !== 1) return unknown
+    if (online === 1) external = true
+  }
+  if (!external) return { allowed: false, acConnected: false, powerSource: 'unknown', reason: '未确认外部供电或存在电池约束' }
+  return { allowed: true, acConnected: true, powerSource: 'external', reason: '' }
+}
+
 export function duTargets(workdir, evidence) {
   if (typeof workdir !== 'string' || !workdir || typeof evidence !== 'string' || !evidence) throw Error('磁盘检查路径无效')
   return [workdir, evidence]

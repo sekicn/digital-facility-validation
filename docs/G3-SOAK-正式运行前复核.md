@@ -160,3 +160,74 @@ touch "/Users/seki/Documents/code/空间工坊-PE/evidence/g3-soak/full/STOP"
 ```
 
 真实 24 小时、跨多次会话到期/续期、实机 4K GPU 和现场设备仍未验证；G5 继续暂停，等待复核。
+
+## G3-SOAK-LINUX（隔离云端适配）
+
+基线为 `faa51baad74c9806881384dff8600b2b9515aeb4`。本步只做 Linux 长稳脚本和资源保护适配、纯测试、文档及 PE 提交；没有在 Mac 再开 Chrome pilot，也没有干扰本地预览、生产服务或真实数据库。
+
+### 平台资源契约
+
+- Darwin 保留原有 `pmset -g batt` 的 AC 检查和 `memory_pressure -Q` 的 33% 可用内存阈值。
+- Linux 只有设置 `SOAK_HOST_PROFILE=isolated-linux` 且 `CHROME_BIN` 为实际绝对路径才允许进入长稳脚本。`CHROME_BIN` 不由脚本猜测云端版本或路径，执行命令通过已安装的 Playwright 解析并用 `test -x` 核验。
+- Linux 每次资源检查真实读取 `/proc/meminfo` 的 `MemAvailable`、`MemTotal`。缺失、非法单位、负值、总内存为零或可用值超过总量均安全失败；可用内存百分比低于 33% 同样停止。
+- 同时读取 `/proc/self/cgroup` 及适用的 cgroup v2 `memory.max`/`memory.current`、v1 `memory.limit_in_bytes`/`memory.usage_in_bytes`。有限约束的剩余量与宿主机可用量取更严格值；`max` 和 v1 的无限制值不伪造为有限余量，非法 cgroup 数据安全失败。
+- 实际读取 `/sys/class/power_supply`：空目录仅表示隔离服务器没有电池/电源设备约束；有外部供电设备时必须明确 `online=1`。仅有电池、外电离线或状态未知均停止，不把无电源设备记录成 AC。
+- `ps` RSS/CPU、`du`/`df` 真实磁盘、连续性、单 SSE、权限、随机端口、STOP、full 显式 guard 和任务自有清理逻辑保持。没有降低任何阈值，也没有修改系统电源或安全设置。
+
+### 本步实际验证
+
+`tests/soak-linux.test.mjs` 先以 **0/5** 失败复现缺口，修复后与原预检、LIFETIME 定向测试合计 **16/16 通过**。覆盖缺失/非法 meminfo、低内存、未知电源、有限 cgroup v1/v2、正常无电源设备服务器和 Linux 主机配置。`node --check scripts/soak-plan.mjs`、`node --check scripts/soak-terminal.mjs` 及 `git diff --check` 通过。测试日志：`evidence/g3-soak-linux-tests.log`。
+
+任务输入提供的云端预检事实为：GitHub 干净克隆 `faa51ba`、约 9.8GiB RAM/9.2GiB available、9 CPU、18GB 磁盘空闲，Node 22.24.0 官方 tar 哈希核验、`npm ci` 成功及官方 Playwright Chromium 141 真实启动。**这些不是本步重新执行的云端 Shell 结果；Linux pilot/full 仍待 Root 在隔离克隆执行，当前没有 Linux pilot 或 24 小时通过结论。**
+
+### Linux 隔离克隆与真实 pilot
+
+以下命令在已确认的 Linux 云端 Root shell 执行，不创建云资源、不产生额外购买。`NODE22_BIN` 必须指向已核验的 Node 22.24.0 `bin` 目录；代码使用本次推送的 PE 分支，构建只写隔离克隆的 `dist`。
+
+```bash
+export SOAK_ROOT=/root/space-workshop-g3-soak
+git clone --branch feat/pe-product-polish https://github.com/sekicn/digital-facility-validation.git "$SOAK_ROOT"
+cd "$SOAK_ROOT"
+git rev-parse HEAD
+export NODE22_BIN=/path/to/verified-node-22.24.0/bin
+export PATH="$NODE22_BIN:$PATH"
+node --version
+npm ci
+npm run build
+export CHROME_BIN="$(node --input-type=module -e "import { chromium } from 'playwright-core'; console.log(chromium.executablePath())")"
+test -x "$CHROME_BIN"
+export NODE_ENV=test SOAK_HOST_PROFILE=isolated-linux
+export SOAK_MODE=pilot SOAK_DURATION_MS=150000
+unset SOAK_CONFIRM_24H SOAK_RESUME SOAK_PAUSE_AT_END
+export SOAK_EVIDENCE="$SOAK_ROOT/evidence/g3-soak/linux-pilot"
+export SOAK_STATE="$SOAK_EVIDENCE/progress.json"
+export SOAK_LOG="$SOAK_EVIDENCE/soak-log.jsonl"
+export SOAK_STOP_FILE="$SOAK_EVIDENCE/STOP"
+node scripts/soak-terminal.mjs
+```
+
+pilot 成功后，先检查 `progress.json` 的真实墙钟、采样、单 SSE、恢复和资源记录，再决定是否进入 full。
+
+### Linux 正式 24 小时（待 Root 明确执行）
+
+```bash
+cd "$SOAK_ROOT"
+export SOAK_MODE=full SOAK_CONFIRM_24H=1 SOAK_DURATION_MS=86400000
+unset SOAK_RESUME SOAK_PAUSE_AT_END
+export SOAK_EVIDENCE="$SOAK_ROOT/evidence/g3-soak/linux-full"
+export SOAK_STATE="$SOAK_EVIDENCE/progress.json"
+export SOAK_LOG="$SOAK_EVIDENCE/soak-log.jsonl"
+export SOAK_STOP_FILE="$SOAK_EVIDENCE/STOP"
+node scripts/soak-terminal.mjs
+```
+
+full 需要真实连续 24 小时，禁止用虚拟时钟或跨进程恢复替代。资源阈值仍为 RSS ≤2048MiB、子进程 CPU 合计 ≤150%、帧时 P95 ≤250ms、证据 ≤64MiB、磁盘预留 ≥1024MiB、可用内存 ≥33%；任一资源、供电或连续性检查失败即停止并只清理本任务进程。
+
+另一个终端的 STOP 路径（pilot 将目录换成 `linux-pilot`）：
+
+```bash
+mkdir -p "$SOAK_ROOT/evidence/g3-soak/linux-full"
+touch "$SOAK_ROOT/evidence/g3-soak/linux-full/STOP"
+```
+
+本步没有启动 Linux pilot/full、实机 4K 或 G5；云端实际运行结果和 24 小时证据需另次复核。
