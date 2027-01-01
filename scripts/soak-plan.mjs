@@ -31,10 +31,33 @@ export function buildSoakEvents({ mode, durationMs, sampleMs, pauseAtEnd = false
     events.push({ at: revokedAt, id: 'revoke' }, { at: durationMs, id: 'expire' })
   }
   events.sort((a, b) => a.at - b.at)
-  return { events, offline, revokedAt }
+  return { events, offline, revokedAt, mode, sampleMs: interval }
 }
 
-export function validateSoakSchedule(events, { offline, revokedAt }) {
+function expectedSampleTimes({ sampleMs, offline, revokedAt }) {
+  if (sampleMs === undefined) return null
+  const interval = positiveLimit(sampleMs, '采样间隔')
+  const times = []
+  for (let at = 0; at < revokedAt; at += interval) {
+    if (at < offline.start || at >= offline.end) times.push(at)
+  }
+  return times
+}
+
+export function assertNoMissedSamples(samples, plan, complete = false) {
+  if (plan.mode !== 'full') return true
+  const expected = expectedSampleTimes(plan)
+  if (!expected) return true
+  if (samples.length > expected.length || (complete && samples.length !== expected.length)) {
+    throw Error('缺少采样：正式采样历史不完整')
+  }
+  samples.forEach((sample, index) => {
+    if (sample.scheduleAtMs !== expected[index]) throw Error('缺少采样或采样顺序错误：位置 ' + index)
+  })
+  return true
+}
+
+export function validateSoakSchedule(events, { offline, revokedAt, sampleMs }) {
   let previous = -1
   let lastSample = -1
   for (const event of events) {
@@ -47,6 +70,13 @@ export function validateSoakSchedule(events, { offline, revokedAt }) {
     if (event.id.startsWith('sample-')) lastSample = event.at
   }
   if (lastSample >= revokedAt) throw Error('最后有效样本必须在撤销前完成')
+  const expected = expectedSampleTimes({ sampleMs, offline, revokedAt })
+  if (expected) {
+    const actual = events.filter(event => event.id.startsWith('sample-')).map(event => event.at)
+    if (actual.length !== expected.length || actual.some((at, index) => at !== expected[index])) {
+      throw Error('缺少采样或采样时间表不完整')
+    }
+  }
   return true
 }
 
@@ -67,8 +97,10 @@ export function createContinuityTracker({ mode, maxGapMs = 15000, now = () => Da
   }
   function heartbeat() {
     const current = now()
+    if (!Number.isFinite(current)) throw Error('连续活跃时间无效')
     if (lastHeartbeatAt !== undefined) {
-      const gap = Math.max(0, current - lastHeartbeatAt)
+      const gap = current - lastHeartbeatAt
+      if (gap < 0) throw Error('连续活跃时间回拨')
       lastGapMs = gap
       if (gap > maximum) {
         interrupted = true
@@ -81,16 +113,20 @@ export function createContinuityTracker({ mode, maxGapMs = 15000, now = () => Da
     return snapshot()
   }
   function resume(previous) {
-    const previousAt = previous?.lastHeartbeatAt ?? previous?.updatedAt
-    if (!previousAt) throw Error('连续活跃时间检查点无效')
-    const gap = Math.max(0, now() - Date.parse(previousAt))
-    if (mode === 'full' && gap > maximum) throw Error('连续活跃时间不可从长中断恢复 ' + gap + 'ms')
+    const previousAt = previous?.continuity?.lastHeartbeatAt
+    if (!Number.isFinite(previousAt)) throw Error('连续活跃时间检查点无效')
+    if (mode === 'full') throw Error('正式长跑禁止跨进程恢复')
+    const current = now()
+    if (!Number.isFinite(current)) throw Error('连续活跃时间检查点无效')
+    const gap = current - previousAt
+    if (gap < 0) throw Error('连续活跃时间回拨')
+    lastGapMs = gap
     if (gap > maximum) {
       interrupted = true
-      gaps.push({ from: Date.parse(previousAt), to: now(), gapMs: gap })
+      gaps.push({ from: previousAt, to: current, gapMs: gap })
     }
     recoveredFromCheckpoint = true
-    lastHeartbeatAt = now()
+    lastHeartbeatAt = current
     return { recoveredFromCheckpoint: true, recoveryGapMs: gap }
   }
   return { heartbeat, resume, snapshot }

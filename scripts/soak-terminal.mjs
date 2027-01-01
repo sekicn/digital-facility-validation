@@ -10,7 +10,7 @@ import { chromium } from 'playwright-core'
 import { loopFixture } from '../tests/terminal-loop-fixture.mjs'
 import { newWork } from '../apps/studio/work-layout.ts'
 import {
-  buildSoakEvents, validateSoakSchedule, positiveLimit, createContinuityTracker,
+  buildSoakEvents, validateSoakSchedule, assertNoMissedSamples, positiveLimit, createContinuityTracker,
   evaluatePowerSafety, duTargets, sumDiskUsage, cleanupActions,
 } from './soak-plan.mjs'
 
@@ -55,6 +55,7 @@ mkdirSync(workdir, { recursive: true })
 const completedEvents = new Set(previous?.completedEvents ?? [])
 const samples = previous?.samples ?? []
 const pauseAtEnd = process.env.SOAK_PAUSE_AT_END === '1' && !previous
+const soakPlan = buildSoakEvents({ mode, durationMs, sampleMs, pauseAtEnd })
 let stopReason = ''
 let base = ''
 let fixture
@@ -73,6 +74,7 @@ function log(event, data = {}) {
   console.log(JSON.stringify(entry))
 }
 function checkpoint(status) {
+  if (status === 'running' || status === 'completed') assertNoMissedSamples(samples, soakPlan, status === 'completed')
   const state = {
     schema: 'g3-soak-progress@1', runId, mode, status, startedAt, updatedAt: timestamp(),
     elapsedMs: elapsed(), durationMs, completedEvents: [...completedEvents], samples,
@@ -158,7 +160,7 @@ async function shot(name) {
   await page.screenshot({ path: join(evidence, name + '.png') })
 }
 async function pairCurrent() {
-  registration = registration ?? await fixture.issue(mode === 'full' ? Date.now() + 7200000 : Date.now() + 35000)
+  registration = registration ?? await fixture.issue(mode === 'full' ? Date.now() + 7200000 : Date.now() + 35000, fixture.release.id)
   await page.goto(base + '/?terminal=' + registration.id)
   await page.getByLabel('一次性配对码').fill(registration.code)
   await page.getByRole('button', { name: '配对并打开作品', exact: true }).click()
@@ -241,6 +243,7 @@ async function runSample(at) {
   log('sample', samples.at(-1))
 }
 async function renewAuthorization() {
+  await fixture.login()
   const authorizedUntil = Date.now() + durationMs + 3600000
   await fixture.manage('PUT', 'terminals/' + registration.id + '/authorization', { authorizedUntil })
   await assertConnected()
@@ -255,6 +258,7 @@ async function restartService() {
   log('service.restarted', { streams: fixture.streams.size })
 }
 async function revokeCurrent() {
+  await fixture.login()
   await fixture.manage('DELETE', 'terminals/' + registration.id)
   await page.getByText('终端已撤销', { exact: true }).waitFor()
   assert.equal(fixture.streams.size, 0)
@@ -262,7 +266,8 @@ async function revokeCurrent() {
   log('terminal.revoked', { streams: fixture.streams.size })
 }
 async function expireAnother() {
-  registration = await fixture.issue(Date.now() + 10000)
+  await fixture.login()
+  registration = await fixture.issue(Date.now() + 10000, fixture.release.id)
   log('terminal.expiring', { authorizedUntil: new Date(registration.authorizedUntil).toISOString(), now: timestamp() })
   await pairCurrent()
   await delay(11000)
@@ -283,7 +288,7 @@ async function assertDenied(expected) {
   log('terminal.denied', { status })
 }
 async function buildEvents() {
-  const plan = buildSoakEvents({ mode, durationMs, sampleMs, pauseAtEnd })
+  const plan = soakPlan
   validateSoakSchedule(plan.events, plan)
   const actions = {
     pair: pairCurrent, renew: renewAuthorization, 'service-restart': restartService,
@@ -326,7 +331,7 @@ try {
   if (previous) log('continuity.resume', continuity.resume(previous))
   checkpoint('running')
   const fixtureT = { after: action => after.push(action) }
-  fixture = await loopFixture(fixtureT, { ownerKey, editorKey, dir: workdir, keepDirectory: true })
+  fixture = await loopFixture(fixtureT, { ownerKey, editorKey, releaseDays: full ? 2 : 1, dir: workdir, keepDirectory: true })
   base = fixture.base
   const { manage, scene, publishLoop } = fixture
   const work = await manage('POST', 'works', { document: newWork(scene.sceneId) })

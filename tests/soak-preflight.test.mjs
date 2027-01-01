@@ -64,12 +64,12 @@ test('continuity rejects an unexpected full-mode gap and marks pilot recovery ex
   assert.equal(full.snapshot().activeMs, 0)
   assert.equal(full.snapshot().gaps.length, 1)
   const pilot = createContinuityTracker({ mode: 'pilot', maxGapMs: 15000, now: () => now })
-  const resumed = pilot.resume({ lastHeartbeatAt: new Date(now - 30000).toISOString() })
+  const resumed = pilot.resume({ continuity: { lastHeartbeatAt: now - 30000 } })
   assert.equal(resumed.recoveredFromCheckpoint, true)
   assert.equal(resumed.recoveryGapMs, 30000)
   assert.equal(pilot.snapshot().recoveredFromCheckpoint, true)
   const fullResume = createContinuityTracker({ mode: 'full', maxGapMs: 15000, now: () => now })
-  assert.throws(() => fullResume.resume({ lastHeartbeatAt: new Date(now - 30000).toISOString() }), /不可从长中断恢复/)
+  assert.throws(() => fullResume.resume({ continuity: { lastHeartbeatAt: now - 1 } }), /禁止跨进程恢复/)
 })
 
 test('power and memory safety reject unplugged, low-memory and unknown states', () => {

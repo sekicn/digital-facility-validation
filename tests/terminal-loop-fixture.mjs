@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { terminalFixture } from './terminal-fixture.mjs'
 
 export async function loopFixture(t, options = {}) {
+  const { releaseDays = 1 } = options
   const fixture = await terminalFixture(t, { ...options, secondTitle: '机柜 B · 本机测试源' })
   const { manage, scene } = fixture
   const bookmarks = [
@@ -21,8 +22,8 @@ export async function loopFixture(t, options = {}) {
     scenes: { [scene.sceneId]: 'room' }, devices: { [a]: 'rackA', [b]: 'rackB' },
     fields: { [a]: ['value'], [b]: ['value'] },
   }
-  function publishLoop(id, revision) {
-    return manage('POST', 'works/' + id + '/releases', { revision, days: 1, audience })
+  function publishLoop(id, revision, days = releaseDays) {
+    return manage('POST', 'works/' + id + '/releases', { revision, days, audience })
   }
   return { ...fixture, bookmarks, saveBookmarks, publishLoop }
 }

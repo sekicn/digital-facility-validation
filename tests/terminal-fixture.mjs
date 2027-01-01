@@ -7,7 +7,7 @@ import { createApp } from '../apps/server/index.mjs'
 import { startTest } from '../apps/test-api/index.mjs'
 import { newWork } from '../apps/studio/work-layout.ts'
 
-export async function terminalFixture(t, { secondTitle = '私有机柜', ownerKey = randomUUID(), editorKey = randomUUID(), dir: customDir, keepDirectory = false } = {}) {
+export async function terminalFixture(t, { secondTitle = '私有机柜', ownerKey = randomUUID(), editorKey = randomUUID(), releaseDays = 1, dir: customDir, keepDirectory = false } = {}) {
   const dir = customDir ?? mkdtempSync(join(tmpdir(), 'managed-terminal-'))
   const upstream = await startTest()
   const key = ownerKey
@@ -73,12 +73,12 @@ export async function terminalFixture(t, { secondTitle = '私有机柜', ownerKe
     }
   })
   const saved = await manage('PUT','draft',scene,200,{'If-Match':'"0"'})
-  await manage('POST','publish',{scene:scene.sceneId,revision:saved.revision,days:1})
-  async function publish(index) {
+  await manage('POST','publish',{scene:scene.sceneId,revision:saved.revision,days:releaseDays})
+  async function publish(index, days = releaseDays) {
     const work = await manage('POST','works',{document:newWork(scene.sceneId)})
     const ref = scene.bindings[index].deviceInstanceId
     const audience = { scenes:{[scene.sceneId]:'room'}, devices:{[ref]:'rack'}, fields:{[ref]:['value']} }
-    return manage('POST','works/'+work.id+'/releases',{revision:0,days:1,audience})
+    return manage('POST','works/'+work.id+'/releases',{revision:0,days,audience})
   }
   const release = await publish(0)
   function issue(authorizedUntil = Date.now()+120000, id = release.id, status = 200) {
