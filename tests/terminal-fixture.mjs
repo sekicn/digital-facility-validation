@@ -52,7 +52,11 @@ export async function terminalFixture(t, { secondTitle = '私有机柜', ownerKe
       headers:response.headers,
     }
   }
-  const owner = (await request('POST','login','',{key})).cookie
+  let owner = (await request('POST','login','',{key})).cookie
+  async function login() {
+    owner = (await request('POST','login','',{key})).cookie
+    return owner
+  }
   const manage = async (method,path,body,status,headers) =>
     (await request(method,'manage/'+path,owner,body,status,headers)).body
   const scene = await manage('POST','templates/room-space',{})
@@ -80,5 +84,5 @@ export async function terminalFixture(t, { secondTitle = '私有机柜', ownerKe
   function issue(authorizedUntil = Date.now()+120000, id = release.id, status = 200) {
     return manage('POST','terminals',{release:id,label:'大厅东屏',authorizedUntil},status)
   }
-  return { dir, upstream, streams, base, request, manage, release, issue, publish, scene, editor, key, restart }
+  return { dir, upstream, streams, base, request, manage, release, issue, publish, scene, editor, key, restart, login }
 }

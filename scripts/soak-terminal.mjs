@@ -9,6 +9,10 @@ import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
 import { loopFixture } from '../tests/terminal-loop-fixture.mjs'
 import { newWork } from '../apps/studio/work-layout.ts'
+import {
+  buildSoakEvents, validateSoakSchedule, positiveLimit, createContinuityTracker,
+  evaluatePowerSafety, duTargets, sumDiskUsage, cleanupActions,
+} from './soak-plan.mjs'
 
 const exec = promisify(execFile)
 const mode = process.env.SOAK_MODE === 'full' ? 'full' : 'pilot'
@@ -17,17 +21,19 @@ if (full && process.env.SOAK_CONFIRM_24H !== '1') {
   console.error('正式 24 小时长跑不会自动开启：请确认隔离环境后设置 SOAK_CONFIRM_24H=1。')
   process.exit(2)
 }
-const durationMs = Number(process.env.SOAK_DURATION_MS || (full ? 86400000 : 150000))
-if (!Number.isFinite(durationMs) || durationMs < 30000 || (!full && durationMs > 300000) || (full && durationMs !== 86400000)) {
+const durationMs = positiveLimit(process.env.SOAK_DURATION_MS || (full ? 86400000 : 150000), '长稳时长')
+if (durationMs < 30000 || (!full && durationMs > 300000) || (full && durationMs !== 86400000)) {
   throw Error('pilot 时长范围为 30–300 秒；正式长跑固定为 86400 秒')
 }
 const sampleMs = full ? 900000 : 60000
+const maxGapMs = positiveLimit(process.env.SOAK_MAX_GAP_MS || (full ? 15000 : 300000), '最大连续活跃间隔')
+const continuity = createContinuityTracker({ mode, maxGapMs })
 const limits = {
-  rssMiB: Math.min(2048, Number(process.env.SOAK_MAX_RSS_MB || 2048)),
-  cpuPercent: Math.min(150, Number(process.env.SOAK_MAX_CPU_PERCENT || 150)),
-  frameP95Ms: Math.min(250, Number(process.env.SOAK_MAX_FRAME_P95_MS || 250)),
-  evidenceMiB: Math.min(64, Number(process.env.SOAK_MAX_EVIDENCE_MB || 64)),
-  minFreeMiB: 1024,
+  rssMiB: positiveLimit(process.env.SOAK_MAX_RSS_MB || 2048, 'RSS 上限', 2048),
+  cpuPercent: positiveLimit(process.env.SOAK_MAX_CPU_PERCENT || 150, 'CPU 上限', 150),
+  frameP95Ms: positiveLimit(process.env.SOAK_MAX_FRAME_P95_MS || 250, '帧时 P95 上限', 250),
+  evidenceMiB: positiveLimit(process.env.SOAK_MAX_EVIDENCE_MB || 64, '证据目录上限', 64),
+  minFreeMiB: positiveLimit(process.env.SOAK_MIN_FREE_MB || 1024, '磁盘预留下限', 1024),
 }
 const resumeFile = process.env.SOAK_RESUME ? resolve(process.env.SOAK_RESUME) : ''
 const previous = resumeFile ? JSON.parse(readFileSync(resumeFile, 'utf8')) : undefined
@@ -70,7 +76,7 @@ function checkpoint(status) {
   const state = {
     schema: 'g3-soak-progress@1', runId, mode, status, startedAt, updatedAt: timestamp(),
     elapsedMs: elapsed(), durationMs, completedEvents: [...completedEvents], samples,
-    workdir, g3Closed: false, limits,
+    workdir, g3Closed: false, limits, continuity: continuity.snapshot(),
   }
   mkdirSync(dirname(statePath), { recursive: true })
   const part = statePath + '.part'
@@ -82,11 +88,15 @@ function checkpoint(status) {
   log('checkpoint', { status })
 }
 async function processMetrics() {
-  const [{ stdout: ps }, { stdout: du }, { stdout: df }] = await Promise.all([
+  const [{ stdout: ps }, { stdout: du }, { stdout: df }, { stdout: pmset }, { stdout: memoryPressure }] = await Promise.all([
     exec('ps', ['-eo', 'pid,ppid,rss,%cpu,command']),
-    exec('du', ['-sk', workdir]),
+    exec('du', ['-sk', ...duTargets(workdir, evidence)]),
     exec('df', ['-k', workdir]),
+    exec('pmset', ['-g', 'batt']),
+    exec('memory_pressure', ['-Q']),
   ])
+  const power = evaluatePowerSafety({ pmsetOutput: pmset, memoryOutput: memoryPressure })
+  if (!power.allowed) throw Error('资源停止：' + power.reason)
   const rows = ps.trim().split('\n').slice(1).map(line => {
     const [pid, ppid, rss, cpu] = line.trim().split(/\s+/, 4)
     return { pid: Number(pid), ppid: Number(ppid), rss: Number(rss), cpu: Number(cpu) }
@@ -103,13 +113,14 @@ async function processMetrics() {
   const ownedRows = rows.filter(row => owned.has(row.pid))
   const rssMiB = ownedRows.reduce((sum, row) => sum + row.rss, 0) / 1024
   const cpuPercent = ownedRows.reduce((sum, row) => sum + row.cpu, 0)
-  const evidenceMiB = Number(du.trim().split(/\s+/)[0]) / 1024
+  const evidenceMiB = sumDiskUsage(du)
   const freeLine = df.trim().split('\n').at(-1).trim().split(/\s+/)
   const freeMiB = Number(freeLine[3]) / 1024
   return {
     nodeRssMiB: Number((process.memoryUsage().rss / 1048576).toFixed(1)),
     rssMiB: Number(rssMiB.toFixed(1)), cpuPercent: Number(cpuPercent.toFixed(1)), evidenceMiB: Number(evidenceMiB.toFixed(2)), freeMiB: Number(freeMiB.toFixed(0)),
-    sources: ['process.memoryUsage', 'ps -eo pid,ppid,rss,%cpu,command', 'du -sk', 'df -k'],
+    power,
+    sources: ['process.memoryUsage', 'ps -eo pid,ppid,rss,%cpu,command', 'du -sk', 'df -k', 'pmset -g batt', 'memory_pressure -Q'],
   }
 }
 async function checkResources() {
@@ -135,6 +146,7 @@ async function wait(ms) {
     if (stopFileExists()) throw Error('用户请求停止')
     const remaining = end - Date.now()
     await delay(Math.min(1000, remaining))
+    continuity.heartbeat()
     if (Date.now() - lastCheck >= 5000) {
       await checkResources()
       lastCheck = Date.now()
@@ -210,6 +222,7 @@ async function phase(id, action) {
   }
   log('phase.start', { id })
   await action()
+  continuity.heartbeat()
   completedEvents.add(id)
   checkpoint('running')
 }
@@ -235,6 +248,7 @@ async function renewAuthorization() {
 }
 async function restartService() {
   base = await fixture.restart()
+  await fixture.login()
   await page.goto(base + '/?terminal=' + registration.id)
   await assertConnected()
   await shot('03-service-restarted')
@@ -269,55 +283,37 @@ async function assertDenied(expected) {
   log('terminal.denied', { status })
 }
 async function buildEvents() {
-  const events = [
-    { at: 0, id: 'pair', run: pairCurrent },
-    { at: 0, id: 'sample-0', run: () => runSample(0) },
-  ]
-  if (full) {
-    events.push(
-      { at: 3600000, id: 'renew', run: renewAuthorization },
-      { at: 5400000, id: 'offline-start', run: async () => {
-        await page.context().setOffline(true)
-        await page.getByText('连接中断，正在重连').waitFor()
-        assert.equal(fixture.streams.size, 0)
-        await shot('02-offline')
-      } },
-      { at: 5400000 + 30000, id: 'offline-end', run: async () => {
-        await page.context().setOffline(false)
-        await assertConnected()
-      } },
-      { at: 7200000, id: 'service-restart', run: restartService },
-    )
-  } else {
-    events.push(
-      { at: 20000, id: 'renew', run: renewAuthorization },
-      { at: 35000, id: 'offline-start', run: async () => {
-        await page.context().setOffline(true)
-        await page.getByText('连接中断，正在重连').waitFor()
-        assert.equal(fixture.streams.size, 0)
-        await shot('02-offline')
-      } },
-      { at: 45000, id: 'offline-end', run: async () => {
-        await page.context().setOffline(false)
-        await assertConnected()
-      } },
-      { at: 55000, id: 'service-restart', run: restartService },
-    )
+  const plan = buildSoakEvents({ mode, durationMs, sampleMs, pauseAtEnd })
+  validateSoakSchedule(plan.events, plan)
+  const actions = {
+    pair: pairCurrent, renew: renewAuthorization, 'service-restart': restartService,
+    'offline-start': async () => {
+      await page.context().setOffline(true)
+      await page.getByText('连接中断，正在重连').waitFor()
+      assert.equal(fixture.streams.size, 0)
+      await shot('02-offline')
+    },
+    'offline-end': async () => {
+      await page.context().setOffline(false)
+      await assertConnected()
+    },
+    revoke: async () => { await revokeCurrent(); await assertDenied(403) },
+    expire: async () => { await expireAnother(); await assertDenied(410) },
   }
-  for (let at = 30000; at < durationMs; at += 30000) events.push({ at, id: 'reading-' + at, run: () => readValue([24.1, 27.6, 23.8][Math.floor(at / 30000) % 3]) })
-  for (let at = sampleMs; at <= durationMs; at += sampleMs) events.push({ at, id: 'sample-' + at, run: () => runSample(at) })
-  if (!pauseAtEnd) {
-    events.push(
-      { at: durationMs - 15000, id: 'revoke', run: async () => { await revokeCurrent(); await assertDenied(403) } },
-      { at: durationMs, id: 'expire', run: async () => { await expireAnother(); await assertDenied(410) } },
-    )
+  function runFor(at, id) {
+    if (actions[id]) return actions[id]
+    if (id.startsWith('sample-')) return () => runSample(at)
+    return () => readValue([24.1, 27.6, 23.8][Math.floor(at / 30000) % 3])
   }
-  return events.sort((a, b) => a.at - b.at)
+  return plan.events.map(event => ({ ...event, run: runFor(event.at, event.id) }))
 }
 async function cleanup() {
-  if (page?.context()) await page.context().close().catch(() => {})
-  if (browser) await browser.close().catch(() => {})
-  for (const action of after.reverse()) await action()
+  const actions = []
+  if (page?.context()) actions.push(() => page.context().close())
+  if (browser) actions.push(() => browser.close())
+  actions.push(...after)
+  const errors = await cleanupActions(actions)
+  if (errors.length) throw errors[0]
 }
 function trap() {
   stopReason = '用户请求停止'
@@ -327,6 +323,7 @@ process.once('SIGTERM', trap)
 let result = 'failed'
 try {
   log('run.start', { mode, runId, durationMs, sampleMs, resume: !!previous, limits, viewport: [390, 844] })
+  if (previous) log('continuity.resume', continuity.resume(previous))
   checkpoint('running')
   const fixtureT = { after: action => after.push(action) }
   fixture = await loopFixture(fixtureT, { ownerKey, editorKey, dir: workdir, keepDirectory: true })
@@ -364,7 +361,13 @@ try {
   checkpoint(result)
   console.error(error)
 } finally {
-  await cleanup()
+  try { await cleanup() } catch (error) {
+    result = 'failed'
+    log('cleanup.failed', { message: error.message })
+    checkpoint(result)
+    console.error(error)
+    process.exitCode = 1
+  }
   if (result === 'failed' || result === 'stopped') process.exitCode = 1
   log('cleanup.complete', { result })
 }
