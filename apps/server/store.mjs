@@ -18,6 +18,7 @@ import { refreshReadings } from '../studio/readings.ts'
 import { createOfflinePackage } from './offline.mjs'
 import { compileWorkInspectionCsv } from './work-inspection-export.mjs'
 import { readAlertEvents } from './alert-events.mjs'
+import { parseWorkHistoryQuery, readWorkHistory } from './work-history.mjs'
 
 export const hash = (data) => createHash('sha256').update(data).digest('hex')
 export function fail(code, message) {
@@ -57,7 +58,7 @@ export function openStore(dir, endpoint, env = process.env) {
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000')
   const version = db.prepare('PRAGMA user_version').get().user_version
-  const schemaVersion = 16
+  const schemaVersion = 17
   if(version>schemaVersion)throw Error('数据库版本不兼容，请升级平台')
   for(let i=version+1;i<=schemaVersion;i++){
    db.exec(readFileSync(new URL('./migrations/'+String(i).padStart(3,'0')+'.sql',import.meta.url),'utf8'))
@@ -66,6 +67,7 @@ export function openStore(dir, endpoint, env = process.env) {
   const all = (sql, ...params) => db.prepare(sql).all(...params)
   const run = (sql, ...params) => db.prepare(sql).run(...params)
   const alertEventCache = new Map()
+  const historyCache = new Map()
   if (!get('SELECT id FROM drafts')) {
     const scene = initialScene()
     run('INSERT INTO drafts(id,document) VALUES (?,?)', scene.sceneId, JSON.stringify(scene))
@@ -646,7 +648,7 @@ export function openStore(dir, endpoint, env = process.env) {
     }
   }
   function validWorkAudience(audience) {
-    if (!audience || typeof audience !== 'object' || Array.isArray(audience) || Object.keys(audience).some(key => !['scenes', 'devices', 'fields', 'offline', 'inspectionExport', 'alertEvents'].includes(key)))
+    if (!audience || typeof audience !== 'object' || Array.isArray(audience) || Object.keys(audience).some(key => !['scenes', 'devices', 'fields', 'offline', 'inspectionExport', 'alertEvents', 'history'].includes(key)))
       fail(400, '受众映射无效')
     const resources = workResources()
     const publicIds = new Set()
@@ -685,6 +687,8 @@ export function openStore(dir, endpoint, env = process.env) {
     result.inspectionExport = audience.inspectionExport === true
     if (audience.alertEvents !== undefined && typeof audience.alertEvents !== 'boolean') fail(400, '上游活动事件授权必须为布尔值')
     result.alertEvents = audience.alertEvents === true
+    if (audience.history !== undefined && typeof audience.history !== 'boolean') fail(400, '历史测点授权必须为布尔值')
+    result.history = audience.history === true
     return result
   }
   function publishWork(workId, owner, expected, digest, expires, audience, entryPageId, pageIds) {
@@ -715,6 +719,7 @@ export function openStore(dir, endpoint, env = process.env) {
         selected = selectReleasePages(document, entryPageId, pageIds)
         if (access.inspectionExport && !selected.multiScene) fail(400, '仅多场景作品可授予巡检导出')
         if (access.alertEvents && !selected.multiScene) fail(400, '仅多场景作品可读取上游活动事件')
+        if (access.history && !selected.multiScene) fail(400, '仅多场景作品可读取历史测点')
         if (selected.multiScene) {
           if (access.offline) fail(400, '多场景作品暂不支持离线导出')
           access.sources = workScenes(selected)
@@ -738,6 +743,7 @@ export function openStore(dir, endpoint, env = process.env) {
       if (access.offline) run('INSERT INTO work_release_offline(release,allowed) VALUES (?,1)', id)
       if (access.inspectionExport) run('INSERT INTO work_release_inspection_export(release,allowed) VALUES (?,1)', id)
       if (access.alertEvents) run('INSERT INTO work_release_alert_events(release,allowed) VALUES (?,1)', id)
+      if (access.history) run('INSERT INTO work_release_history(release,allowed) VALUES (?,1)', id)
       db.exec('COMMIT')
       return { id, number, revision: expected, document: publicDocument }
     } catch (error) {
@@ -831,12 +837,58 @@ export function openStore(dir, endpoint, env = process.env) {
       events,
     }
   }
+  function workReleaseHistoryAllowed(id) {
+    const release = workRelease(id)
+    return !!release.document.multiScene && !!get('SELECT allowed FROM work_release_history WHERE release=? AND allowed=1', id)
+  }
+  function workReleaseHistorySources(id) {
+    workRelease(id)
+    return all('SELECT source AS internal_id,public_id FROM work_release_history_sources WHERE release=? ORDER BY rowid', id)
+      .map(source => ({ id: source.internal_id, publicId: source.public_id }))
+  }
+  function workReleaseHistoryCapability(id, readHistory) {
+    const available = workReleaseHistoryAllowed(id) && workReleaseHistorySources(id).length > 0 &&
+      workReleaseHistorySources(id).every(source => !readHistory(source.id).quality)
+    return { available }
+  }
+  function workReleaseHistoryDefinition(id, input) {
+    if (!workReleaseHistoryAllowed(id)) fail(403, '此作品发布未授予历史测点')
+    const query = parseWorkHistoryQuery(input)
+    const device = runtimeRows(id, 'device').find(row => row.public_id === query.device)
+    if (!device) fail(403, '设备不属于此发布')
+    const field = runtimeRows(id, 'field').find(row => row.parent === device.internal_id && row.public_id === query.metric)
+    if (!field) fail(403, '测点不属于此发布设备')
+    const sceneRow = get("SELECT version FROM work_release_resources WHERE release=? AND kind='scene' AND internal_id=?", id, device.parent)
+    const scene = JSON.parse(get('SELECT document FROM versions WHERE id=?', sceneRow.version).document)
+    const binding = scene.bindings.find(item => item.id === device.version)
+    if (!binding) fail(403, '设备授权版本不可用')
+    const definition = field.internal_id === 'value' ? binding : binding.fields?.[Number(field.internal_id.slice(6))]
+    if (!definition) fail(403, '测点授权版本不可用')
+    if (definition.valueType !== 'number') fail(400, '历史趋势仅支持数值测点')
+    const source = workReleaseHistorySources(id).find(item => item.id === binding.sourceVersion)
+    if (!source) fail(403, '测点来源不属于此历史发布')
+    return { query, source, externalDeviceId: binding.externalDeviceId, fieldPath: definition.fieldPath, label: definition.label, unit: definition.unit, precision: definition.precision }
+  }
+  async function workReleaseHistory(id, input, readHistory) {
+    const { query, source, externalDeviceId, fieldPath, label, unit, precision } = workReleaseHistoryDefinition(id, input)
+    const result = await readWorkHistory({ releaseId: id, source: { ...source, externalDeviceId, fieldPath }, readHistory, query, cache: historyCache })
+    workRelease(id)
+    if (!workReleaseHistoryAllowed(id)) fail(403, '此作品发布未授予历史测点')
+    return {
+      schema: 'work-history@1', status: result.status,
+      source: { source: source.publicId, quality: result.quality, lastSuccessAt: result.lastSuccessAt, reason: result.reason },
+      deviceRef: query.device, metricRef: query.metric, label, unit, precision, valueType: 'number',
+      from: query.from, to: query.to, timeZone: query.timeZone, intervalSeconds: query.intervalSeconds, aggregation: query.aggregation,
+      points: result.points, sampleCount: result.sampleCount, completeBuckets: result.completeBuckets, completeness: result.completeness,
+    }
+  }
   function entryManifest(id) {
     const { additionalPages, ...entry } = workRelease(id).document
     return entry
   }
   function revokeWorkRelease(id, owner) {
     for (const key of alertEventCache.keys()) if (key.startsWith(id + '\0')) alertEventCache.delete(key)
+    for (const key of historyCache.keys()) if (key.startsWith(id + '\0')) historyCache.delete(key)
     const row = get(`UPDATE work_releases SET revoked=1 WHERE id=? AND owner=?
       RETURNING json_array_length(document,'$.additionalPages') AS extraPages, json_type(document,'$.multiScene') AS multi`, id, owner)
     if (!row) fail(404, '作品发布不存在')
@@ -949,6 +1001,7 @@ export function openStore(dir, endpoint, env = process.env) {
     const definitions = new Map()
     let assetCount = 0
     const eventSources = new Map()
+    const historySources = new Map()
     function grant(kind, parent, internalId, publicId, version = null) {
       run('INSERT INTO work_release_resources(release,kind,parent,internal_id,public_id,version) VALUES (?,?,?,?,?,?)',
         releaseId, kind, parent, internalId, publicId, version)
@@ -985,6 +1038,14 @@ export function openStore(dir, endpoint, env = process.env) {
           if (!eventSources.has(binding.sourceVersion)) {
             eventSources.set(binding.sourceVersion, 'source-' + (eventSources.size + 1))
             run('INSERT INTO work_release_event_sources(release,source,public_id) VALUES (?,?,?)', releaseId, binding.sourceVersion, eventSources.get(binding.sourceVersion))
+          }
+        }
+        if (access.history) {
+          const historySource = binding.sourceVersion && get('SELECT id,history_endpoint FROM sources WHERE id=?', binding.sourceVersion)
+          if (!historySource?.history_endpoint) fail(400, '历史测点来源未明确配置')
+          if (!historySources.has(binding.sourceVersion)) {
+            historySources.set(binding.sourceVersion, 'source-' + (historySources.size + 1))
+            run('INSERT INTO work_release_history_sources(release,source,public_id) VALUES (?,?,?)', releaseId, binding.sourceVersion, historySources.get(binding.sourceVersion))
           }
         }
         const first = !deviceIds.has(deviceId)
@@ -1179,6 +1240,7 @@ export function openStore(dir, endpoint, env = process.env) {
     createTerminal,terminals,terminal,isTerminalActive,pairTerminal,renewTerminal,revokeTerminal,
     workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,workReleaseTelemetryScene,workReleaseEvent,createWorkOffline,
     workReleaseInspectionExportAllowed,createWorkInspectionCsv,workReleaseAlertEventCapability,workReleaseAlertEvents,
+    workReleaseHistoryAllowed,workReleaseHistoryCapability,workReleaseHistory,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,
     auditLogs(limit=200){
@@ -1195,9 +1257,9 @@ export function openStore(dir, endpoint, env = process.env) {
     preset(name,binding){run('INSERT OR REPLACE INTO presets VALUES (?,?)',name,JSON.stringify(binding))},
     sources:()=>all('SELECT id,label,mode,protocol,period,requires_secret,secret IS NOT NULL AS hasSecret FROM sources ORDER BY rowid'),
     sourceConfig:id=>get('SELECT * FROM sources WHERE id=?',id),
-    addSource({id,endpoint,label,mode,protocol,period,required}){
+    addSource({id,endpoint,label,mode,protocol,period,required,historyEndpoint}){
      if(get('SELECT id FROM sources WHERE endpoint=?',endpoint))fail(409,'此资源已登记')
-     run('INSERT INTO sources(id,endpoint,label,mode,protocol,period,requires_secret) VALUES(?,?,?,?,?,?,?)',id,endpoint,label,mode,protocol,period,+required)
+     run('INSERT INTO sources(id,endpoint,label,mode,protocol,period,requires_secret,history_endpoint) VALUES(?,?,?,?,?,?,?,?)',id,endpoint,label,mode,protocol,period,+required,historyEndpoint??null)
     },
     setSecret(id,value){run('UPDATE sources SET secret=? WHERE id=?',value,id)},
     draft,scenes,makeScene,archiveScene,deleteScene,restoreScene,versions,snapshot,rollback,migrateAsset,toProject,fromProject,assetMeta,original,

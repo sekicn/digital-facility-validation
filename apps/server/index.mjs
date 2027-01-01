@@ -381,16 +381,24 @@ export async function createApp(env = process.env) {
       })
       api.post('/sources',restricted,async req=>{
        authorize(req,'owner')
-       const {endpoint,mode,label,period,required,protocol='rest'}=req.body??{}
+       const {endpoint,mode,label,period,required,protocol='rest',historyEndpoint}=req.body??{}
        if(!['rest','mqtt','sse','ws'].includes(protocol))fail(400,'数据源协议无效')
        if(!policy(endpoint,mode,protocol)){
         audit(req,'ssrf.target','denied','endpoint:'+endpoint)
         audit(req,'source.create','denied','endpoint:'+endpoint)
         fail(403,'数据源目标未在对应协议的部署白名单登记')
        }
+       if(historyEndpoint!==undefined){
+        if(protocol!=='rest'||typeof historyEndpoint!=='string')fail(400,'仅 REST 来源可配置历史端点')
+        if(!policy(historyEndpoint,'collection','rest')){
+         audit(req,'ssrf.target','denied','source:history')
+         audit(req,'source.create','denied','source:history')
+         fail(403,'历史数据源目标未在部署白名单登记')
+        }
+       }
        if(typeof label!=='string'||!label.trim()||label.length>80||!Number.isInteger(period)||period<2000||period>60000||typeof required!=='boolean')fail(400,'请检查名称和 2000–60000 ms 轮询周期')
        const id=randomUUID()
-       store.addSource({endpoint,mode,label,period,required,protocol,id})
+       store.addSource({endpoint,mode,label,period,required,protocol,id,historyEndpoint})
        audit(req,'source.create','success','source:'+id)
        return {id}
       })
@@ -590,6 +598,13 @@ export async function createApp(env = process.env) {
         authorize(req, req.params.id)
         if (!store.workReleaseAlertEventCapability(req.params.id, hub.readSource).available) fail(403, '事件来源或授权已失效')
         return events
+      })
+      api.get('/history/capability', async req => store.workReleaseHistoryCapability(req.params.id, hub.readHistory))
+      api.get('/history', async req => {
+        const history = await store.workReleaseHistory(req.params.id, req.query, hub.readHistory)
+        authorize(req, req.params.id)
+        if (!store.workReleaseHistoryAllowed(req.params.id)) fail(403, '历史测点授权已失效')
+        return history
       })
       api.get('/scene', async req => store.workReleaseSceneView(req.params.id, req.query.scene))
       api.get('/models/:asset', async (req, res) => model(store.workReleaseAsset(req.params.id, req.params.asset), res))

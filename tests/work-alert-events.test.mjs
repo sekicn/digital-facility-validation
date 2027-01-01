@@ -49,7 +49,7 @@ test('alert event migration preserves version 15 resources and restores cleanly'
     const store = openStore(dir)
     store.close()
     const migrated = new DatabaseSync(file)
-    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 16)
+    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 17)
     assert.ok(migrated.prepare("SELECT name FROM sqlite_master WHERE name='work_release_alert_events'").get())
     assert.ok(migrated.prepare("SELECT name FROM sqlite_master WHERE name='work_release_event_sources'").get())
     assert.deepEqual(legacySchema(migrated), before)

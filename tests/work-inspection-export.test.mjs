@@ -49,7 +49,7 @@ test('inspection export migration preserves version 14 resources and restores cl
     const store = openStore(dir)
     store.close()
     const migrated = new DatabaseSync(file)
-    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 16)
+    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 17)
     assert.ok(migrated.prepare("SELECT name FROM sqlite_master WHERE name='work_release_inspection_export'").get())
     assert.deepEqual(legacySchema(migrated), before)
     assert.equal(migrated.prepare('SELECT COUNT(*) AS n FROM work_release_resources').get().n, 1)

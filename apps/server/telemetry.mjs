@@ -95,7 +95,7 @@ function checkDepth(value, depth = 0) {
   if (value && typeof value === 'object')
     for (const child of Object.values(value)) checkDepth(child, depth + 1)
 }
-export async function fetchCollection(url,key,config,deviceId){
+export async function fetchCollection(url,key,config,deviceId,query){
  const started=Date.now()
  if(!config)config={endpoint:approved(url),mode:'collection',addresses:['127.0.0.1']}
  let target
@@ -107,6 +107,7 @@ export async function fetchCollection(url,key,config,deviceId){
   config.onPolicyDeny?.(error.policyKind??'dns')
   return {quality:'error',reason:'目标未批准或无法解析',durationMs:Date.now()-started}
  }finally{clearTimeout(dnsTimer)}
+  if(query)target.url.search=new URLSearchParams(query).toString()
   return new Promise((resolve) => {
     const finish = (quality, reason, extra = {}) => {
       clearTimeout(timer)
@@ -495,6 +496,21 @@ export function createScheduler({store,testUrl,testKey,testPeriod,policy,box,aud
    try{key=c.test?testKey:c.secret?box.open(c.id,c.secret):undefined}
    catch{return {quality:'unauthorized',reason:'凭证不可用'}}
    return {config:c,fetch:()=>bounded(()=>fetchCollection(c.endpoint,key,c),c.id)}
+  },
+  readHistory(id){
+   const c=authorizedSource(id)
+   if(!c)return {quality:'unavailable',reason:'来源未批准或待配置凭证'}
+   if(c.protocol!=='rest'||!c.history_endpoint)return {quality:'unavailable',reason:'未配置可信历史来源'}
+   const rule=c.test?{addresses:['127.0.0.1'],protocol:'rest'}:policy(c.history_endpoint,'collection','rest')
+   if(!rule){
+    audit('ssrf.target','denied','source:'+id)
+    return {quality:'unavailable',reason:'历史来源未批准'}
+   }
+   let key
+   try{key=c.test?testKey:c.secret?box.open(c.id,c.secret):undefined}
+   catch{return {quality:'unavailable',reason:'历史来源凭证不可用'}}
+   const historyConfig={...c,...rule,endpoint:c.history_endpoint,mode:'collection',protocol:'rest'}
+   return {config:historyConfig,fetch:query=>bounded(()=>fetchCollection(c.history_endpoint,key,historyConfig,undefined,query),c.id)}
   },
   reset(id){
    for(const record of tasks.values())if(record.sourceId===id){
