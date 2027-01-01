@@ -488,6 +488,14 @@ export function createScheduler({store,testUrl,testKey,testPeriod,policy,box,aud
     for(const record of retained)release(record)
    }
   },
+  readSource(id){
+   const c=authorizedSource(id)
+   if(!c)return {quality:'unavailable',reason:'来源未批准或待配置凭证'}
+   let key
+   try{key=c.test?testKey:c.secret?box.open(c.id,c.secret):undefined}
+   catch{return {quality:'unauthorized',reason:'凭证不可用'}}
+   return {config:c,fetch:()=>bounded(()=>fetchCollection(c.endpoint,key,c),c.id)}
+  },
   reset(id){
    for(const record of tasks.values())if(record.sourceId===id){
     if(record.hub){

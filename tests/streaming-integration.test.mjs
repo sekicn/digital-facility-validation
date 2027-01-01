@@ -265,7 +265,7 @@ test('P1-02 SSE/WS 共用管理映射测试且 sources.protocol 增量迁移保�
   const dir = mkdtempSync(join(tmpdir(), 'studio-stream-migration-'))
   const store = openStore(dir)
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 15)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 16)
   assert.ok(db.prepare('PRAGMA table_info(sources)').all().some((column) => column.name === 'protocol'))
   db.prepare("INSERT INTO sources(id,endpoint,protocol) VALUES(?,?, 'rest')").run(randomUUID(), 'http://127.0.0.1:9999/devices')
   store.close()

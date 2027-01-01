@@ -17,6 +17,7 @@ import { bindSiteTemplate, createSiteTemplate, parseSiteTemplate, siteTemplateCo
 import { refreshReadings } from '../studio/readings.ts'
 import { createOfflinePackage } from './offline.mjs'
 import { compileWorkInspectionCsv } from './work-inspection-export.mjs'
+import { readAlertEvents } from './alert-events.mjs'
 
 export const hash = (data) => createHash('sha256').update(data).digest('hex')
 export function fail(code, message) {
@@ -56,7 +57,7 @@ export function openStore(dir, endpoint, env = process.env) {
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000')
   const version = db.prepare('PRAGMA user_version').get().user_version
-  const schemaVersion = 15
+  const schemaVersion = 16
   if(version>schemaVersion)throw Error('数据库版本不兼容，请升级平台')
   for(let i=version+1;i<=schemaVersion;i++){
    db.exec(readFileSync(new URL('./migrations/'+String(i).padStart(3,'0')+'.sql',import.meta.url),'utf8'))
@@ -64,6 +65,7 @@ export function openStore(dir, endpoint, env = process.env) {
   const get = (sql, ...params) => db.prepare(sql).get(...params)
   const all = (sql, ...params) => db.prepare(sql).all(...params)
   const run = (sql, ...params) => db.prepare(sql).run(...params)
+  const alertEventCache = new Map()
   if (!get('SELECT id FROM drafts')) {
     const scene = initialScene()
     run('INSERT INTO drafts(id,document) VALUES (?,?)', scene.sceneId, JSON.stringify(scene))
@@ -644,7 +646,7 @@ export function openStore(dir, endpoint, env = process.env) {
     }
   }
   function validWorkAudience(audience) {
-    if (!audience || typeof audience !== 'object' || Array.isArray(audience) || Object.keys(audience).some(key => !['scenes', 'devices', 'fields', 'offline', 'inspectionExport'].includes(key)))
+    if (!audience || typeof audience !== 'object' || Array.isArray(audience) || Object.keys(audience).some(key => !['scenes', 'devices', 'fields', 'offline', 'inspectionExport', 'alertEvents'].includes(key)))
       fail(400, '受众映射无效')
     const resources = workResources()
     const publicIds = new Set()
@@ -681,6 +683,8 @@ export function openStore(dir, endpoint, env = process.env) {
     result.offline = audience.offline === true
     if (audience.inspectionExport !== undefined && typeof audience.inspectionExport !== 'boolean') fail(400, '巡检导出授权必须为布尔值')
     result.inspectionExport = audience.inspectionExport === true
+    if (audience.alertEvents !== undefined && typeof audience.alertEvents !== 'boolean') fail(400, '上游活动事件授权必须为布尔值')
+    result.alertEvents = audience.alertEvents === true
     return result
   }
   function publishWork(workId, owner, expected, digest, expires, audience, entryPageId, pageIds) {
@@ -710,6 +714,7 @@ export function openStore(dir, endpoint, env = process.env) {
       try {
         selected = selectReleasePages(document, entryPageId, pageIds)
         if (access.inspectionExport && !selected.multiScene) fail(400, '仅多场景作品可授予巡检导出')
+        if (access.alertEvents && !selected.multiScene) fail(400, '仅多场景作品可读取上游活动事件')
         if (selected.multiScene) {
           if (access.offline) fail(400, '多场景作品暂不支持离线导出')
           access.sources = workScenes(selected)
@@ -732,6 +737,7 @@ export function openStore(dir, endpoint, env = process.env) {
       const number = get('SELECT count(*) AS n FROM work_releases WHERE work=?', workId).n
       if (access.offline) run('INSERT INTO work_release_offline(release,allowed) VALUES (?,1)', id)
       if (access.inspectionExport) run('INSERT INTO work_release_inspection_export(release,allowed) VALUES (?,1)', id)
+      if (access.alertEvents) run('INSERT INTO work_release_alert_events(release,allowed) VALUES (?,1)', id)
       db.exec('COMMIT')
       return { id, number, revision: expected, document: publicDocument }
     } catch (error) {
@@ -778,11 +784,59 @@ export function openStore(dir, endpoint, env = process.env) {
     if (!workReleaseInspectionExportAllowed(id)) fail(403, '此作品发布未授予巡检导出')
     return compileWorkInspectionCsv({ document: release.document, view, readings, query })
   }
+  function workReleaseAlertEventSources(id) {
+    const release = workRelease(id)
+    const pages = projectPages(release.document)
+    const locations = new Map((release.document.multiScene?.locations ?? []).map(item => [item.deviceRef, {
+      sceneRef: item.sceneRef,
+      nodeRef: item.nodeRef,
+      label: pages.find(page => pageScene(page) === item.sceneRef)?.name ?? item.sceneRef,
+    }]))
+    const devices = runtimeRows(id, 'device')
+    return all('SELECT source AS internal_id,public_id FROM work_release_event_sources WHERE release=? ORDER BY rowid', id).map(source => {
+      const authorized = {}
+      for (const deviceRow of devices) {
+        const sceneRow = get("SELECT version FROM work_release_resources WHERE release=? AND kind='scene' AND internal_id=?", id, deviceRow.parent)
+        const scene = JSON.parse(get('SELECT document FROM versions WHERE id=?', sceneRow.version).document)
+        const binding = scene.bindings.find(item => item.id === deviceRow.version)
+        if (binding?.sourceVersion !== source.internal_id) continue
+        authorized[binding.externalDeviceId] = {
+          deviceRef: deviceRow.public_id,
+          location: locations.get(deviceRow.public_id) ?? { sceneRef: null, nodeRef: null, label: '位置未配置' },
+        }
+      }
+      if (!Object.keys(authorized).length) fail(403, '事件设备映射不可用')
+      return { id: source.internal_id, publicId: source.public_id, devices: authorized }
+    })
+  }
+  function workReleaseAlertEventCapability(id, readSource) {
+    const release = workRelease(id)
+    const granted = !!release.document.multiScene && !!get('SELECT allowed FROM work_release_alert_events WHERE release=? AND allowed=1', id)
+    const sources = granted ? all('SELECT source AS internal_id,public_id FROM work_release_event_sources WHERE release=? ORDER BY rowid', id) : []
+    const available = sources.length > 0 && sources.every(source => !readSource(source.internal_id).quality)
+    return { available }
+  }
+  async function workReleaseAlertEvents(id, readSource) {
+    if (!workReleaseAlertEventCapability(id, readSource).available) fail(403, '此作品发布未授予上游活动事件或来源不可用')
+    const sources = workReleaseAlertEventSources(id)
+    const results = await Promise.all(sources.map(source => readAlertEvents({ releaseId: id, source, readSource, cache: alertEventCache })))
+    workRelease(id)
+    if (!get('SELECT allowed FROM work_release_alert_events WHERE release=? AND allowed=1', id)) fail(403, '此作品发布未授予上游活动事件')
+    const events = results.flatMap(result => result.events.map(event => ({ ...event, source: result.source })))
+    return {
+      schema: 'work-alert-events@1',
+      sources: results.map(({ events, ...source }) => source),
+      deviceCount: new Set(events.map(event => event.deviceRef)).size,
+      eventCount: events.length,
+      events,
+    }
+  }
   function entryManifest(id) {
     const { additionalPages, ...entry } = workRelease(id).document
     return entry
   }
   function revokeWorkRelease(id, owner) {
+    for (const key of alertEventCache.keys()) if (key.startsWith(id + '\0')) alertEventCache.delete(key)
     const row = get(`UPDATE work_releases SET revoked=1 WHERE id=? AND owner=?
       RETURNING json_array_length(document,'$.additionalPages') AS extraPages, json_type(document,'$.multiScene') AS multi`, id, owner)
     if (!row) fail(404, '作品发布不存在')
@@ -894,6 +948,7 @@ export function openStore(dir, endpoint, env = process.env) {
     const deviceIds = new Set()
     const definitions = new Map()
     let assetCount = 0
+    const eventSources = new Map()
     function grant(kind, parent, internalId, publicId, version = null) {
       run('INSERT INTO work_release_resources(release,kind,parent,internal_id,public_id,version) VALUES (?,?,?,?,?,?)',
         releaseId, kind, parent, internalId, publicId, version)
@@ -924,6 +979,13 @@ export function openStore(dir, endpoint, env = process.env) {
           definitions.set(deviceId, signature)
           if (registered.has(deviceId)) continue
           registered.add(deviceId)
+        }
+        if (access.alertEvents) {
+          if (!binding.sourceVersion || !get('SELECT id FROM sources WHERE id=?', binding.sourceVersion)) fail(400, '上游活动事件来源未批准')
+          if (!eventSources.has(binding.sourceVersion)) {
+            eventSources.set(binding.sourceVersion, 'source-' + (eventSources.size + 1))
+            run('INSERT INTO work_release_event_sources(release,source,public_id) VALUES (?,?,?)', releaseId, binding.sourceVersion, eventSources.get(binding.sourceVersion))
+          }
         }
         const first = !deviceIds.has(deviceId)
         deviceIds.add(deviceId)
@@ -1116,7 +1178,7 @@ export function openStore(dir, endpoint, env = process.env) {
     exportSiteTemplate,importSiteTemplate,siteTemplateTargets,entryManifest,
     createTerminal,terminals,terminal,isTerminalActive,pairTerminal,renewTerminal,revokeTerminal,
     workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,workReleaseTelemetryScene,workReleaseEvent,createWorkOffline,
-    workReleaseInspectionExportAllowed,createWorkInspectionCsv,
+    workReleaseInspectionExportAllowed,createWorkInspectionCsv,workReleaseAlertEventCapability,workReleaseAlertEvents,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,
     auditLogs(limit=200){

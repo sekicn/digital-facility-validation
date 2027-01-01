@@ -583,6 +583,14 @@ export async function createApp(env = process.env) {
         return document
       })
       api.get('/capabilities', async req => ({ inspectionExport: store.workReleaseInspectionExportAllowed(req.params.id) }))
+      api.get('/alert-events/capability', async req => store.workReleaseAlertEventCapability(req.params.id, hub.readSource))
+      api.get('/alert-events', async req => {
+        if (Object.keys(req.query ?? {}).length) fail(400, '活动事件仅允许发布内授权范围')
+        const events = await store.workReleaseAlertEvents(req.params.id, hub.readSource)
+        authorize(req, req.params.id)
+        if (!store.workReleaseAlertEventCapability(req.params.id, hub.readSource).available) fail(403, '事件来源或授权已失效')
+        return events
+      })
       api.get('/scene', async req => store.workReleaseSceneView(req.params.id, req.query.scene))
       api.get('/models/:asset', async (req, res) => model(store.workReleaseAsset(req.params.id, req.params.asset), res))
       api.get('/telemetry', async req => store.workReleaseTelemetry(req.params.id, hub.snapshot))
