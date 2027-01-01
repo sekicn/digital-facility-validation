@@ -16,6 +16,7 @@ import {
 import { bindSiteTemplate, createSiteTemplate, parseSiteTemplate, siteTemplateContent, siteTemplateLimit } from '../../packages/project-contract/site-template.ts'
 import { refreshReadings } from '../studio/readings.ts'
 import { createOfflinePackage } from './offline.mjs'
+import { compileWorkInspectionCsv } from './work-inspection-export.mjs'
 
 export const hash = (data) => createHash('sha256').update(data).digest('hex')
 export function fail(code, message) {
@@ -55,7 +56,7 @@ export function openStore(dir, endpoint, env = process.env) {
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000')
   const version = db.prepare('PRAGMA user_version').get().user_version
-  const schemaVersion = 14
+  const schemaVersion = 15
   if(version>schemaVersion)throw Error('数据库版本不兼容，请升级平台')
   for(let i=version+1;i<=schemaVersion;i++){
    db.exec(readFileSync(new URL('./migrations/'+String(i).padStart(3,'0')+'.sql',import.meta.url),'utf8'))
@@ -643,7 +644,7 @@ export function openStore(dir, endpoint, env = process.env) {
     }
   }
   function validWorkAudience(audience) {
-    if (!audience || typeof audience !== 'object' || Array.isArray(audience) || Object.keys(audience).some(key => !['scenes', 'devices', 'fields', 'offline'].includes(key)))
+    if (!audience || typeof audience !== 'object' || Array.isArray(audience) || Object.keys(audience).some(key => !['scenes', 'devices', 'fields', 'offline', 'inspectionExport'].includes(key)))
       fail(400, '受众映射无效')
     const resources = workResources()
     const publicIds = new Set()
@@ -678,6 +679,8 @@ export function openStore(dir, endpoint, env = process.env) {
     }
     if (audience.offline !== undefined && typeof audience.offline !== 'boolean') fail(400, '离线授权必须为布尔值')
     result.offline = audience.offline === true
+    if (audience.inspectionExport !== undefined && typeof audience.inspectionExport !== 'boolean') fail(400, '巡检导出授权必须为布尔值')
+    result.inspectionExport = audience.inspectionExport === true
     return result
   }
   function publishWork(workId, owner, expected, digest, expires, audience, entryPageId, pageIds) {
@@ -706,6 +709,7 @@ export function openStore(dir, endpoint, env = process.env) {
       let selected
       try {
         selected = selectReleasePages(document, entryPageId, pageIds)
+        if (access.inspectionExport && !selected.multiScene) fail(400, '仅多场景作品可授予巡检导出')
         if (selected.multiScene) {
           if (access.offline) fail(400, '多场景作品暂不支持离线导出')
           access.sources = workScenes(selected)
@@ -727,6 +731,7 @@ export function openStore(dir, endpoint, env = process.env) {
         id, row.document, JSON.stringify(aliases))
       const number = get('SELECT count(*) AS n FROM work_releases WHERE work=?', workId).n
       if (access.offline) run('INSERT INTO work_release_offline(release,allowed) VALUES (?,1)', id)
+      if (access.inspectionExport) run('INSERT INTO work_release_inspection_export(release,allowed) VALUES (?,1)', id)
       db.exec('COMMIT')
       return { id, number, revision: expected, document: publicDocument }
     } catch (error) {
@@ -760,6 +765,18 @@ export function openStore(dir, endpoint, env = process.env) {
     const row = get('SELECT document,digest,expires FROM work_releases WHERE id=? AND revoked=0 AND expires>?', id, Date.now())
     if (!row) fail(403, '作品发布不存在、已过期或已撤销')
     return { digest: row.digest, expires: row.expires, document: JSON.parse(row.document) }
+  }
+  function workReleaseInspectionExportAllowed(id) {
+    const release = workRelease(id)
+    return !!release.document.multiScene && !!get('SELECT allowed FROM work_release_inspection_export WHERE release=? AND allowed=1', id)
+  }
+  async function createWorkInspectionCsv(id, query, snapshot) {
+    if (!workReleaseInspectionExportAllowed(id)) fail(403, '此作品发布未授予巡检导出')
+    const view = workReleaseSceneView(id)
+    const readings = await workReleaseTelemetry(id, snapshot)
+    const release = workRelease(id)
+    if (!workReleaseInspectionExportAllowed(id)) fail(403, '此作品发布未授予巡检导出')
+    return compileWorkInspectionCsv({ document: release.document, view, readings, query })
   }
   function entryManifest(id) {
     const { additionalPages, ...entry } = workRelease(id).document
@@ -1099,6 +1116,7 @@ export function openStore(dir, endpoint, env = process.env) {
     exportSiteTemplate,importSiteTemplate,siteTemplateTargets,entryManifest,
     createTerminal,terminals,terminal,isTerminalActive,pairTerminal,renewTerminal,revokeTerminal,
     workReleaseSceneView,workReleaseAsset,workReleaseTelemetry,workReleaseTelemetryScene,workReleaseEvent,createWorkOffline,
+    workReleaseInspectionExportAllowed,createWorkInspectionCsv,
     deviceProfiles,devices,addDeviceProfile,addDevice,
     audit,
     auditLogs(limit=200){

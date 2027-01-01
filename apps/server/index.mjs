@@ -582,9 +582,17 @@ export async function createApp(env = process.env) {
           fail(404, '页面不可用')
         return document
       })
+      api.get('/capabilities', async req => ({ inspectionExport: store.workReleaseInspectionExportAllowed(req.params.id) }))
       api.get('/scene', async req => store.workReleaseSceneView(req.params.id, req.query.scene))
       api.get('/models/:asset', async (req, res) => model(store.workReleaseAsset(req.params.id, req.params.asset), res))
       api.get('/telemetry', async req => store.workReleaseTelemetry(req.params.id, hub.snapshot))
+      api.get('/inspection-export.csv', restricted, async (req, res) => {
+        if (!store.workReleaseInspectionExportAllowed(req.params.id)) fail(403, '此作品发布未授予巡检导出')
+        const csv = await store.createWorkInspectionCsv(req.params.id, req.query, hub.snapshot)
+        authorize(req, req.params.id)
+        if (!store.workReleaseInspectionExportAllowed(req.params.id)) fail(403, '此作品发布未授予巡检导出')
+        return res.header('Content-Disposition', 'attachment; filename="inspection-current.csv"').type('text/csv; charset=utf-8').send(csv)
+      })
       api.get('/stream', async (req, res) => {
         const until = Math.min(store.workRelease(req.params.id).expires, authorize(req, req.params.id))
         return workSse(res, req.params.id, until)
