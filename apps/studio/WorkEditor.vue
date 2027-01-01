@@ -80,6 +80,7 @@ const confirmDialog = ref<InstanceType<typeof ConfirmDialog>>()
 const releaseDialog = ref<HTMLDialogElement>()
 const audience = ref<string[]>([])
 const extras = ref<Record<string,string[]>>({})
+const inspectionExport = ref(false)
 const historyDialog = ref<HTMLDialogElement>()
 const loopSettings = ref<InstanceType<typeof TerminalLoopSettings>>()
 const managedRelease = ref<Release>()
@@ -403,6 +404,7 @@ function openRelease() {
   copied.value = false
   audience.value = []
   extras.value = Object.fromEntries(devices.value.map(d=>[d.id,[]]))
+  inspectionExport.value = false
   error.value = ''
   link.value = ''
   releaseDialog.value!.showModal()
@@ -417,7 +419,7 @@ async function publish() {
   const result = await api<{id:string;token:string;number:number}>('manage/works/' + workId.value + '/releases','POST',{
     revision: documentState.value.revision, days: 1,
     ...selection,
-    audience: { scenes, devices:granted, fields },
+    audience: { scenes, devices:granted, fields, inspectionExport:multi.value ? inspectionExport.value : false },
   })
   publishedNumber.value = result.number
   link.value = location.origin + '/?work=' + result.id + '#' + result.token
@@ -647,6 +649,10 @@ onBeforeUnmount(() => {
           </template>
         </template>
       </template>
+      <section v-if="multi" class="release-pages">
+        <label class="row"><input type="checkbox" v-model="inspectionExport"/>允许导出当前异常巡检CSV</label>
+        <small>默认关闭 · 仅当前授权截面，不含历史或确认记录，与离线无关</small>
+      </section>
       <div role="alert" class="work-warning" v-if="error">{{ error }}</div>
       <div class="dialog-actions"><button :disabled="busy" @click="releaseDialog?.close()">取消</button>
         <button class="primary" :disabled="busy || !audience.length" @click="run(publish)">确认发布</button></div>

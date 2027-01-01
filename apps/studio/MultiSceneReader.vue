@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, ChevronLeft, ChevronRight, ClipboardList, MapPin, MapPinOff, Search } from 'lucide-vue-next'
+import { ArrowLeft, ChevronLeft, ChevronRight, ClipboardList, Download, MapPin, MapPinOff, Search } from 'lucide-vue-next'
 import { labels, type Readings } from '../../packages/data-contract'
 import { pageScene, type PublicLocation, type PublicPage } from '../../packages/project-contract'
 import { formatViewerValue, viewerStatusLabel } from './viewer-query'
 import { sceneManifest, workReadings, type WorkManifest, type WorkSceneView } from './work-release'
 import { buildMultiSceneAttention, buildMultiSceneInspection, filterMultiSceneDevices } from './multi-scene-attention'
 import { inspectionIndex } from './inspection'
+import { inspectionExportScope } from './work-inspection-download'
 import WorkStage from './WorkStage.vue'
 
 const props = defineProps<{ doc:WorkManifest; values:Readings; status:string; prefix:string }>()
@@ -25,6 +26,14 @@ const devices = computed(() => buildMultiSceneAttention(props.doc, props.values,
 const matches = computed(() => filterMultiSceneDevices(devices.value, filter.value, attentionOnly.value))
 const attentionCount = computed(() => devices.value.filter(item => item.event).length)
 const active = computed(() => devices.value.find(item=>item.id===detail.value))
+const exportAllowed = ref(false)
+const exportCapabilityPending = ref(true)
+const exportLoading = ref(false)
+const exportMessage = ref('')
+const exportError = ref(false)
+let capabilityRequest:AbortController | undefined
+let exportRequest:AbortController | undefined
+let exportGeneration = 0
 function select(id:string) {
   selected.value = id
   detail.value = current.value.nodes.find(node=>node.id===id)?.bindingId ?? ''
@@ -61,13 +70,94 @@ const pending = shallowRef<Intent>()
 const failed = shallowRef<Intent>()
 const progress = ref('')
 let request:AbortController | undefined
+function invalidateExport() {
+  exportGeneration++
+  exportRequest?.abort()
+  exportRequest = undefined
+  exportLoading.value = false
+  exportMessage.value = ''
+  exportError.value = false
+}
 function cancel() {
   request?.abort()
   request = undefined
   pending.value = undefined
   failed.value = undefined
+  invalidateExport()
 }
-onBeforeUnmount(cancel)
+watch([filter,attentionOnly,detail,inspectionId], invalidateExport)
+onBeforeUnmount(() => {
+  capabilityRequest?.abort()
+  cancel()
+})
+async function loadExportCapability() {
+  const controller = new AbortController()
+  capabilityRequest = controller
+  try {
+    const response = await fetch('/api/' + props.prefix + 'capabilities', { signal:controller.signal })
+    if (response.status === 401 || response.status === 403) {
+      exportAllowed.value = false
+      return emit('revoke')
+    }
+    if (!response.ok) throw Error('capability')
+    const body = await response.json()
+    if (controller.signal.aborted) return
+    exportAllowed.value = body.inspectionExport === true
+  } catch {
+    if (!controller.signal.aborted) {
+      exportAllowed.value = false
+      exportError.value = true
+      exportMessage.value = '导出权限暂不可用，请刷新重试'
+    }
+  } finally {
+    if (capabilityRequest === controller) {
+      capabilityRequest = undefined
+      exportCapabilityPending.value = false
+    }
+  }
+}
+async function downloadExport() {
+  if (!exportAllowed.value || exportLoading.value || (inspectionActive.value && !inspectionCurrent.value)) return
+  const generation = ++exportGeneration
+  const controller = new AbortController()
+  exportRequest = controller
+  exportLoading.value = true
+  exportError.value = false
+  exportMessage.value = '正在生成当前授权截面…'
+  try {
+    const scope = inspectionExportScope({ query:filter.value, device:inspectionActive.value ? inspectionCurrent.value?.id : '' })
+    const response = await fetch('/api/' + props.prefix + 'inspection-export.csv' + (scope ? '?' + scope : ''), { signal:controller.signal })
+    if (generation !== exportGeneration) return
+    if (response.status === 401 || response.status === 403) {
+      exportAllowed.value = false
+      return emit('revoke')
+    }
+    if (!response.ok) throw Error('export')
+    const bytes = await response.arrayBuffer()
+    if (generation !== exportGeneration) return
+    const empty = new TextDecoder().decode(bytes).includes('"异常对象数","0"')
+    const url = URL.createObjectURL(new Blob([bytes], { type:'text/csv;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'inspection-current.csv'
+    link.hidden = true
+    document.body.append(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+    exportMessage.value = empty ? '当前范围无异常，已下载空截面' : '已下载当前授权截面'
+  } catch {
+    if (generation === exportGeneration && !controller.signal.aborted) {
+      exportError.value = true
+      exportMessage.value = '导出失败，请重试'
+    }
+  } finally {
+    if (generation === exportGeneration) {
+      exportLoading.value = false
+      exportRequest = undefined
+    }
+  }
+}
 function startInspection() {
   if (inspectionActive.value || !inspectionQueue.value.length) return
   inspectionOrigin.value = { context:snapshot(), history:[...history.value] }
@@ -180,7 +270,10 @@ function escape(event:KeyboardEvent) {
   event.preventDefault()
   exitInspection()
 }
-onMounted(() => window.addEventListener('keydown', escape))
+onMounted(() => {
+  window.addEventListener('keydown', escape)
+  void loadExportCapability()
+})
 onBeforeUnmount(() => window.removeEventListener('keydown', escape))
 </script>
 <template>
@@ -221,6 +314,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', escape))
           <button class="inspection-end" @click="exitInspection">退出巡检</button>
         </div>
       </section>
+      <div v-if="exportAllowed" class="inspection-export">
+        <button type="button" class="inspection-download" :disabled="exportLoading || (inspectionActive && !inspectionCurrent)" @click="downloadExport">
+          <Download aria-hidden="true"/> {{ exportLoading ? '正在生成CSV…' : '下载巡检CSV' }}
+        </button>
+        <small>{{ inspectionActive ? '仅当前巡检设备' : '按跨层目录文字筛选' }} · 当前授权截面，非历史或确认</small>
+      </div>
+      <p v-if="exportMessage" class="inspection-export-message" :class="{error:exportError}" :role="exportError ? 'alert' : 'status'">{{ exportMessage }}</p>
+      <p v-else-if="exportCapabilityPending" class="inspection-export-message">正在核对导出权限…</p>
       <h2>设备定位 <small>{{ matches.length }} / {{ devices.length }}</small></h2>
       <label><Search/><input type="search" v-model="filter" aria-label="筛选设备" placeholder="名称、授权编号或楼层"/></label>
       <div ref="directory" class="floor-list">
@@ -275,9 +376,13 @@ small,.floor-detail span { font-size:13px; color:#a7bdd1; }
 .attention-toggle { align-self:flex-start; display:flex; align-items:center; gap:8px; padding:7px 10px; border:1px solid #3b627c; border-radius:6px; background:#14283a; color:#bcecff; }
 .attention-toggle[aria-pressed=true] { border-color:#62daed; background:#17394e; }
 .attention-toggle small { margin-left:4px; }
-.inspection-start { display:flex; align-items:center; justify-content:center; gap:8px; padding:8px 12px; border:1px solid #3b627c; border-radius:6px; background:#17394e; color:#bcecff; }
-.inspection-start:disabled { opacity:.45; }
-.inspection-start svg,.inspection-actions svg { width:16px; height:16px; }
+.inspection-start,.inspection-download { display:flex; align-items:center; justify-content:center; gap:8px; padding:8px 12px; border:1px solid #3b627c; border-radius:6px; background:#17394e; color:#bcecff; }
+.inspection-start:disabled,.inspection-download:disabled { opacity:.45; }
+.inspection-start svg,.inspection-actions svg,.inspection-download svg { width:16px; height:16px; }
+.inspection-export { display:grid; gap:6px; }
+.inspection-export small { font-size:12px; line-height:1.5; }
+.inspection-export-message { margin:0; font-size:12px; line-height:1.5; color:#a7bdd1; }
+.inspection-export-message.error { color:#ffa79f; }
 .inspection-panel { display:grid; gap:10px; padding:12px; border:1px solid #3b627c; border-radius:8px; background:#14283a; }
 .inspection-heading { display:grid; gap:5px; }
 .inspection-heading > span { font-size:12px; color:#91b5ca; }
