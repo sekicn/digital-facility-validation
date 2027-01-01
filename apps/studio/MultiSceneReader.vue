@@ -8,6 +8,8 @@ import { sceneManifest, workReadings, type WorkManifest, type WorkSceneView } fr
 import { buildMultiSceneAttention, buildMultiSceneInspection, filterMultiSceneDevices } from './multi-scene-attention'
 import { inspectionIndex } from './inspection'
 import { inspectionExportScope } from './work-inspection-download'
+import { projectAlertEventView, alertQualityLabel, alertSeverityLabel } from './alert-events-view'
+import { formatLedgerTime } from './device-ledger'
 import WorkStage from './WorkStage.vue'
 
 const props = defineProps<{ doc:WorkManifest; values:Readings; status:string; prefix:string }>()
@@ -26,6 +28,22 @@ const devices = computed(() => buildMultiSceneAttention(props.doc, props.values,
 const matches = computed(() => filterMultiSceneDevices(devices.value, filter.value, attentionOnly.value))
 const attentionCount = computed(() => devices.value.filter(item => item.event).length)
 const active = computed(() => devices.value.find(item=>item.id===detail.value))
+const alertAllowed = ref(false)
+const alertData = ref<Parameters<typeof projectAlertEventView>[0]>()
+const alertView = computed(() => alertData.value ? projectAlertEventView(alertData.value, devices.value, filter.value) : undefined)
+const alertEvents = computed(() => alertView.value?.events ?? [])
+const alertSources = computed(() => alertView.value?.sources ?? [])
+const alertStatus = computed(() => alertView.value?.status ?? 'live')
+const alertEventCount = computed(() => alertView.value?.eventCount ?? 0)
+const alertDeviceCount = computed(() => alertView.value?.deviceCount ?? 0)
+const alertLoading = ref(false)
+const alertError = ref('')
+let alertRequest:AbortController | undefined
+let alertGeneration = 0
+let alertTimer = 0
+const alertMessage = computed(() => ({
+  live:'', stale:'已保留已验证活动事件，当前同步过期', unavailable:'上游未提供活动事件', empty:'当前无活动事件',
+}[alertStatus.value]))
 const exportAllowed = ref(false)
 const exportCapabilityPending = ref(true)
 const exportLoading = ref(false)
@@ -41,7 +59,8 @@ function select(id:string) {
 function snapshot() {
   return {
     pageId:page.value.id, selected:selected.value, detail:detail.value,
-    filter:filter.value, attention:attentionOnly.value, scroll:directory.value?.scrollTop ?? 0, view:stage.value!.snapshot(),
+    filter:filter.value, attention:attentionOnly.value, scroll:directory.value?.scrollTop ?? 0,
+    alertScroll:document.querySelector('.alert-list')?.scrollTop ?? 0, view:stage.value!.snapshot(),
   }
 }
 type Context = ReturnType<typeof snapshot>
@@ -79,6 +98,10 @@ function invalidateExport() {
   exportError.value = false
 }
 function cancel() {
+  alertGeneration++
+  alertRequest?.abort()
+  alertRequest = undefined
+  alertLoading.value = false
   request?.abort()
   request = undefined
   pending.value = undefined
@@ -90,6 +113,60 @@ onBeforeUnmount(() => {
   capabilityRequest?.abort()
   cancel()
 })
+async function loadAlertEvents() {
+  const generation = ++alertGeneration
+  const controller = new AbortController()
+  alertRequest?.abort()
+  alertRequest = controller
+  alertLoading.value = true
+  alertError.value = ''
+  try {
+    const capability = await fetch('/api/' + props.prefix + 'alert-events/capability', { signal:controller.signal })
+    if (generation !== alertGeneration) return
+    if (capability.status === 401 || capability.status === 403) {
+      alertAllowed.value = false
+      alertData.value = undefined
+      return emit('revoke')
+    }
+    if (!capability.ok) throw Error('capability')
+    const access = await capability.json()
+    if (generation !== alertGeneration) return
+    if (!access.available) {
+      alertAllowed.value = false
+      alertData.value = undefined
+      return
+    }
+    const response = await fetch('/api/' + props.prefix + 'alert-events', { signal:controller.signal })
+    if (generation !== alertGeneration) return
+    if (response.status === 401 || response.status === 403) {
+      alertAllowed.value = false
+      alertData.value = undefined
+      return emit('revoke')
+    }
+    if (response.status === 409) {
+      alertError.value = '活动事件已更新，请重试'
+      return
+    }
+    if (response.status === 502) {
+      alertError.value = '活动事件契约暂不可用'
+      return
+    }
+    if (!response.ok) throw Error('alert-events')
+    const body = await response.json()
+    if (generation !== alertGeneration) return
+    alertAllowed.value = true
+    alertData.value = body
+  } catch {
+    if (generation === alertGeneration && !controller.signal.aborted && alertAllowed.value) {
+      alertError.value = '活动事件刷新失败，已保留上次成功截面'
+    }
+  } finally {
+    if (generation === alertGeneration) {
+      alertLoading.value = false
+      alertRequest = undefined
+    }
+  }
+}
 async function loadExportCapability() {
   const controller = new AbortController()
   capabilityRequest = controller
@@ -248,6 +325,8 @@ async function navigate(intent:Intent) {
     await nextTick()
     if (signal.aborted) return
     if (directory.value) directory.value.scrollTop = back?.scroll ?? 0
+    const alertList = document.querySelector<HTMLElement>('.alert-list')
+    if (alertList) alertList.scrollTop = back?.alertScroll ?? 0
     const camera = back?.view.camera ?? location?.camera
     const restore = back?.view ?? (camera ? {camera,scroll:0,panels:[],expanded:''} : undefined)
     stage.value?.restore(restore,location?.nodeRef)
@@ -273,8 +352,15 @@ function escape(event:KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('keydown', escape)
   void loadExportCapability()
+  void loadAlertEvents()
+  alertTimer = window.setInterval(() => {
+    if (!alertLoading.value) void loadAlertEvents()
+  }, 10000)
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', escape))
+onBeforeUnmount(() => {
+  window.clearInterval(alertTimer)
+  window.removeEventListener('keydown', escape)
+})
 </script>
 <template>
   <nav class="work-pages" aria-label="作品页面">
@@ -322,6 +408,30 @@ onBeforeUnmount(() => window.removeEventListener('keydown', escape))
       </div>
       <p v-if="exportMessage" class="inspection-export-message" :class="{error:exportError}" :role="exportError ? 'alert' : 'status'">{{ exportMessage }}</p>
       <p v-else-if="exportCapabilityPending" class="inspection-export-message">正在核对导出权限…</p>
+      <section v-if="alertAllowed" class="alert-events" aria-label="上游活动告警">
+        <div class="alert-heading">
+          <h2>上游活动告警 <small>{{ alertEventCount }} 事件 · {{ alertDeviceCount }} 设备</small></h2>
+          <button type="button" class="alert-refresh" :disabled="alertLoading" @click="loadAlertEvents">{{ alertLoading ? '正在同步' : '刷新' }}</button>
+        </div>
+        <div v-if="alertLoading && !alertEvents.length" class="alert-loading"><progress/> 正在读取活动事件</div>
+        <div class="alert-sources">
+          <div v-for="source in alertSources" :key="source.source">
+            <span :data-quality="source.quality">{{ source.source }} · {{ alertQualityLabel(source.quality) }}</span>
+            <small>最近同步 {{ source.lastSuccessLabel }}</small>
+          </div>
+        </div>
+        <p v-if="alertMessage" class="alert-status" :class="{stale:alertStatus==='stale'}" role="status">{{ alertMessage }}</p>
+        <p v-if="alertError" class="alert-status error" role="alert">{{ alertError }}</p>
+        <div class="alert-list">
+          <button v-for="event in alertEvents" :key="event.source + '/' + event.key" type="button" :data-event-key="event.key" :data-device="event.deviceRef" :aria-pressed="detail===event.deviceRef" @click="locate(event.deviceRef)">
+            <span class="alert-event-heading"><strong>{{ event.name }}</strong><em :data-severity="event.severity">{{ alertSeverityLabel(event.severity) }}</em></span>
+            <small>{{ event.key }} · {{ event.source }} · {{ event.state === 'active' ? '活动中' : event.state }}</small>
+            <small>{{ event.location.label }}</small>
+            <time :datetime="event.occurredAt">发生 {{ formatLedgerTime(event.occurredAt) }}</time>
+            <time :datetime="event.changedAt">变更 {{ formatLedgerTime(event.changedAt) }}</time>
+          </button>
+        </div>
+      </section>
       <h2>设备定位 <small>{{ matches.length }} / {{ devices.length }}</small></h2>
       <label><Search/><input type="search" v-model="filter" aria-label="筛选设备" placeholder="名称、授权编号或楼层"/></label>
       <div ref="directory" class="floor-list">
@@ -396,6 +506,26 @@ small,.floor-detail span { font-size:13px; color:#a7bdd1; }
 .inspection-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
 .inspection-actions button { display:flex; align-items:center; justify-content:center; gap:4px; padding:7px 8px; }
 .inspection-actions .inspection-end { grid-column:1/-1; border-color:#51677c; color:#c4d8e8; }
+.alert-events { display:grid; gap:10px; padding:12px 0; border-top:1px solid #2d4054; border-bottom:1px solid #2d4054; }
+.alert-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.alert-heading h2 { font-size:15px; }
+.alert-refresh { flex:none; padding:5px 10px; font-size:12px; }
+.alert-refresh:disabled { opacity:.5; }
+.alert-sources { display:grid; gap:4px; font-size:12px; }
+.alert-sources > div { display:flex; flex-wrap:wrap; gap:6px; }
+.alert-sources small { color:#a7bdd1; }
+.alert-status { margin:0; font-size:12px; line-height:1.5; color:#a7bdd1; }
+.alert-status.stale { color:#f2c879; }
+.alert-status.error { color:#ffa79f; }
+.alert-list { overflow:auto; max-height:280px; display:grid; gap:6px; }
+.alert-list button { display:grid; gap:4px; text-align:left; padding:10px 12px; border:1px solid #263d52; border-radius:6px; background:#132235; }
+.alert-list button[aria-pressed=true] { border-color:#55d6f5; background:#17394e; }
+.alert-event-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.alert-event-heading em { flex:none; font-style:normal; font-size:12px; }
+.alert-event-heading [data-severity=critical] { color:#ffa79f; }
+.alert-event-heading [data-severity=warning] { color:#f2c879; }
+.alert-list time,.alert-list small { font-size:11px; color:#a7bdd1; overflow-wrap:anywhere; }
+.alert-loading { display:flex; align-items:center; gap:8px; font-size:12px; color:#a7bdd1; }
 .floor-list svg { margin-right:4px; vertical-align:middle; }
 .floor-list strong,.floor-detail b { color:#90e5ff; }
 .floor-directory .critical { color:#ffa79f; }

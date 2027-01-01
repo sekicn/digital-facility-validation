@@ -81,6 +81,7 @@ const releaseDialog = ref<HTMLDialogElement>()
 const audience = ref<string[]>([])
 const extras = ref<Record<string,string[]>>({})
 const inspectionExport = ref(false)
+const alertEvents = ref(false)
 const historyDialog = ref<HTMLDialogElement>()
 const loopSettings = ref<InstanceType<typeof TerminalLoopSettings>>()
 const managedRelease = ref<Release>()
@@ -405,6 +406,7 @@ function openRelease() {
   audience.value = []
   extras.value = Object.fromEntries(devices.value.map(d=>[d.id,[]]))
   inspectionExport.value = false
+  alertEvents.value = false
   error.value = ''
   link.value = ''
   releaseDialog.value!.showModal()
@@ -419,7 +421,7 @@ async function publish() {
   const result = await api<{id:string;token:string;number:number}>('manage/works/' + workId.value + '/releases','POST',{
     revision: documentState.value.revision, days: 1,
     ...selection,
-    audience: { scenes, devices:granted, fields, inspectionExport:multi.value ? inspectionExport.value : false },
+    audience: { scenes, devices:granted, fields, inspectionExport:multi.value ? inspectionExport.value : false, alertEvents:multi.value ? alertEvents.value : false },
   })
   publishedNumber.value = result.number
   link.value = location.origin + '/?work=' + result.id + '#' + result.token
@@ -650,6 +652,8 @@ onBeforeUnmount(() => {
         </template>
       </template>
       <section v-if="multi" class="release-pages">
+        <label class="row"><input type="checkbox" v-model="alertEvents"/>允许查看上游活动告警</label>
+        <small>默认关闭 · 仅可信来源的当前活动事件，与当前异常、离线和 CSV 独立</small>
         <label class="row"><input type="checkbox" v-model="inspectionExport"/>允许导出当前异常巡检CSV</label>
         <small>默认关闭 · 仅当前授权截面，不含历史或确认记录，与离线无关</small>
       </section>
