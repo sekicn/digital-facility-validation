@@ -58,7 +58,7 @@ const sync = computed(() => props.history.source.lastSuccessAt ? formatLedgerTim
         <text :x="left" :y="height-8" class="history-axis-label">{{ formatHistoryTime(history.from,history.timeZone) }}</text>
         <text :x="width-right" :y="height-8" text-anchor="end" class="history-axis-label">{{ formatHistoryTime(history.to,history.timeZone) }}</text>
       </svg>
-      <div class="history-table-scroll">
+      <div class="history-table-scroll" tabindex="0" role="region" aria-label="历史样本点，可滚动">
         <table>
           <caption>真实历史样本点 · 空桶不插值</caption>
           <thead><tr><th scope="col">开始</th><th scope="col">结束</th><th scope="col">数值</th><th scope="col">样本数</th></tr></thead>
@@ -88,6 +88,7 @@ const sync = computed(() => props.history.source.lastSuccessAt ? formatLedgerTim
 table { width:100%; border-collapse:collapse; font-size:12px; }
 caption { text-align:left; color:#c4d8e8; padding:4px 0; }
 th,td { padding:6px 8px; border-bottom:1px solid #263d52; text-align:left; white-space:nowrap; }
+thead { position:sticky; inset-block-start:0; z-index:1; background:#101c2b; }
 th { color:#90b5ca; font-weight:500; }
 .history-state { display:grid; gap:6px; margin:0; padding:18px 12px; border:1px solid #3b526b; border-radius:8px; color:#c4d8e8; background:#132235; }
 .history-state small { color:#a7bdd1; }

@@ -288,7 +288,9 @@ async function loadTrendCapability() {
     if (trendCapabilityRequest === controller) trendCapabilityRequest = undefined
   }
 }
-function openTrend(id:string) {
+async function openTrend(id:string) {
+  await loadTrendCapability()
+  if (!trendAllowed.value) return
   const device = devices.value.find(item => item.id === id)
   if (!device) return
   const metrics = historyMetricOptions(device.card)
@@ -462,6 +464,7 @@ onMounted(() => {
   void loadAlertEvents()
   alertTimer = window.setInterval(() => {
     if (!alertLoading.value) void loadAlertEvents()
+    void loadTrendCapability()
   }, 10000)
 })
 onBeforeUnmount(() => {
@@ -679,9 +682,9 @@ progress { width:56px; accent-color:#62daed; }
 }
 @media(max-width:768px) {
   .floor-reader { flex-direction:column; }
-  .floor-directory { width:100%; padding:8px 12px; gap:6px; max-height:43%; }
+  .floor-directory { width:100%; padding:8px 12px; gap:6px; max-height:43%; overflow-y:auto; }
   h2 { display:none; }
-  .floor-list { max-height:138px; }
+  .floor-list { flex:0 0 auto; max-height:138px; }
   .floor-list button { padding:8px 12px; }
   .floor-detail { padding:8px; grid-template-columns:1fr auto; font-size:13px; gap:4px; }
   .floor-detail b { font-size:16px; }

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
@@ -20,7 +21,13 @@ async function choose(scope, name, option) {
   await scope.getByRole('option', { name: option, exact: true }).click()
 }
 async function ready(page) {
-  await page.locator('.work-host .load-complete').waitFor({ state: 'attached' })
+  try {
+    await page.locator('.work-host .load-complete').waitFor({ state: 'attached' })
+  } catch (error) {
+    console.log('G4-GATE ready failure ' + (await page.locator('body').innerText()).slice(0, 800))
+    await shot(page, 'reader-load-failure')
+    throw error
+  }
 }
 async function fixture(t) {
   const secret = randomUUID()
@@ -44,7 +51,8 @@ async function fixture(t) {
 }
 const short = id => id.slice(0, 8)
 
-async function author(page, site) {
+async function author(page, site, permissions = {}) {
+  const access = { history: true, alertEvents: false, inspectionExport: false, ...permissions }
   const { a, b, c, base, headers, owner, key, upstream, liveEndpoint, historyEndpoint } = site
   const login = await page.request.post(base + '/api/login', { headers, data: { key: owner } })
   assert.equal(login.status(), 200)
@@ -126,19 +134,25 @@ async function author(page, site) {
   await dialog.getByRole('checkbox', { name: '列头柜 · 未映射字段', exact: true }).check()
   const permission = dialog.getByRole('checkbox', { name: '允许查看历史测点趋势', exact: true })
   assert.equal(await permission.isChecked(), false)
-  await permission.check()
+  assert.equal(await dialog.getByRole('checkbox', { name: '允许查看上游活动告警', exact: true }).isChecked(), false)
+  assert.equal(await dialog.getByRole('checkbox', { name: '允许导出当前异常巡检CSV', exact: true }).isChecked(), false)
+  if (access.history) await permission.check()
+  if (access.alertEvents) await dialog.getByRole('checkbox', { name: '允许查看上游活动告警', exact: true }).check()
+  if (access.inspectionExport) await dialog.getByRole('checkbox', { name: '允许导出当前异常巡检CSV', exact: true }).check()
   await shot(page, '02-owner-history-grant')
   const response = page.waitForResponse(r => r.url().endsWith(path + '/releases') && r.request().method() === 'POST')
   await button(dialog, '确认发布').click()
   const r1 = await (await response).json()
   const request = (await response).request().postDataJSON()
-  assert.equal(request.audience.history, true)
-  assert.equal(request.audience.alertEvents, false)
-  assert.equal(request.audience.inspectionExport, false)
+  assert.equal(request.audience.history, access.history)
+  assert.equal(request.audience.alertEvents, access.alertEvents)
+  assert.equal(request.audience.inspectionExport, access.inspectionExport)
   assert.equal(r1.number, 1, r1.error)
   await button(dialog, '关闭').click()
   await button(page, '发布').click()
   assert.equal(await dialog.getByRole('checkbox', { name: '允许查看历史测点趋势', exact: true }).isChecked(), false)
+  assert.equal(await dialog.getByRole('checkbox', { name: '允许查看上游活动告警', exact: true }).isChecked(), false)
+  assert.equal(await dialog.getByRole('checkbox', { name: '允许导出当前异常巡检CSV', exact: true }).isChecked(), false)
   await shot(page, '03-history-default-off')
   await button(dialog, '取消').click()
   const body = site.releaseBody(true, 1)
@@ -146,12 +160,39 @@ async function author(page, site) {
   return { r1, path, body, savedA, sourceId }
 }
 
-async function openReader(page, site, release, device = 'rack-a') {
-  await page.setViewportSize({ width: 1440, height: 900 })
+async function openReader(page, site, release, device = 'rack-a', options = {}) {
+  page.on('response', response => {
+    if (response.status() >= 400) console.log('G4-GATE HTTP ' + response.status() + ' ' + response.url())
+  })
+  await page.setViewportSize(options.viewport ?? { width: 1440, height: 900 })
   await page.addInitScript(now => { Date.now = () => now }, Date.parse('2027-01-01T04:00:00.000Z'))
   await page.goto(site.base + '/?work=' + release.id + '#' + release.token)
   await ready(page)
-  await page.locator('.floor-list [data-device="' + device + '"]').click()
+  try {
+    await page.locator('.floor-list [data-device="' + device + '"]').click()
+  } catch (error) {
+    console.log('G4-GATE openReader click failure ' + JSON.stringify(await page.evaluate(() => {
+      const box = selector => {
+        const rect = document.querySelector(selector)?.getBoundingClientRect()
+        return rect && { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+      }
+      const target = box('.floor-list [data-device]')
+      const directory = box('.floor-directory')
+      const point = target ? [target.x + target.width / 2, target.y + target.height / 2] : []
+      const hit = point.length ? document.elementFromPoint(...point) : null
+      return {
+        viewport: [innerWidth, innerHeight], target, directory, point,
+        hit: hit ? { tag: hit.tagName, className: hit.className, text: hit.textContent?.slice(0, 80) } : null,
+        scroll: document.querySelector('.floor-directory') && {
+          height: document.querySelector('.floor-directory').clientHeight,
+          content: document.querySelector('.floor-directory').scrollHeight,
+        },
+      }
+    })))
+    await shot(page, 'reader-' + (options.viewport?.width ?? 1440) + '-failure')
+    throw error
+  }
+  if (options.trend === false) return { dialog: null, firstRequest: null }
   await button(page, '历史趋势').waitFor()
   const request = page.waitForRequest(r => r.url().includes('/history?'))
   await button(page, '历史趋势').click()
@@ -328,4 +369,224 @@ test('G4-4b history states and denied, revoked, expired, legacy, copied and term
     await shot(page, 'history-denials-failure')
     throw error
   } finally { await page.close() }
+})
+
+test('G4-GATE combined alert, history and CSV permissions work at 390px and 1080p with independent denials', { timeout: 180000 }, async t => {
+  const open = await browserTest(t)
+  const site = await fixture(t)
+  const editor = await open()
+  await editor.setViewportSize({ width: 1440, height: 900 })
+  const { r1, path, body, sourceId } = await author(editor, site, { alertEvents: true, inspectionExport: true })
+  const [locA, locB] = r1.document.multiScene.locations
+  await editor.close()
+  const observations = []
+  async function combined(viewport, label) {
+    const page = await open()
+    const { dialog, firstRequest } = await openReader(page, site, r1, locA.deviceRef, { viewport })
+    try {
+    const url = new URL(firstRequest.url())
+    assert.equal(url.searchParams.get('device'), locA.deviceRef)
+    assert.equal(url.searchParams.get('from'), '2027-01-01T00:00:00.000Z')
+    assert.equal(url.searchParams.get('to'), '2027-01-01T04:00:00.000Z')
+    assert.equal(await dialog.locator('tbody tr').count(), 4)
+    assert.deepEqual(await dialog.locator('tbody tr td:nth-child(3)').allTextContents(), ['15.0 °C', '20.0 °C', '—', '40.0 °C'])
+    await shot(page, label + '-history')
+    const layout = await page.evaluate(() => {
+      const host = document.querySelector('.work-host').getBoundingClientRect()
+      const frame = document.querySelector('.history-dialog').getBoundingClientRect()
+      return {
+        viewport: innerWidth, documentWidth: document.documentElement.scrollWidth,
+        host: { left: host.left, right: host.right },
+        dialog: { left: frame.left, right: frame.right },
+      }
+    })
+    assert.ok(layout.documentWidth <= viewport.width, JSON.stringify(layout))
+    assert.ok(layout.host.left >= 0 && layout.host.right <= viewport.width, JSON.stringify(layout))
+    assert.ok(layout.dialog.left >= 0 && layout.dialog.right <= viewport.width, JSON.stringify(layout))
+    const table = await dialog.locator('.history-table-scroll').evaluate(element => {
+      const result = {
+        tabIndex: element.tabIndex, role: element.getAttribute('role'),
+        theadPosition: getComputedStyle(element.querySelector('thead')).position,
+        clientWidth: element.clientWidth, scrollWidth: element.scrollWidth,
+      }
+      if (element.scrollWidth > element.clientWidth) {
+        element.scrollLeft = element.scrollWidth
+        result.scrolled = element.scrollLeft > 0
+      } else result.scrolled = true
+      return result
+    })
+    assert.equal(table.scrolled, true)
+    if (viewport.width < 500) {
+      const scrolled = await dialog.evaluate(element => {
+        const before = element.scrollTop
+        element.scrollTop = element.scrollHeight
+        return { before, after: element.scrollTop }
+      })
+      assert.ok(scrolled.after > scrolled.before, JSON.stringify(scrolled))
+      await shot(page, label + '-scrolled')
+    }
+    observations.push({ label, ...layout, table })
+    await button(dialog, '关闭').click()
+    assert.equal(await dialog.count(), 0)
+
+    const section = page.locator('.alert-events')
+    await section.waitFor()
+    assert.equal(await section.locator('.alert-list button').count(), 4)
+    const visual = await section.evaluate(element => {
+      const range = document.createRange()
+      range.selectNode(element.querySelector('h2').firstChild)
+      return {
+        titleLines: range.getClientRects().length,
+        cards: [...element.querySelectorAll('.alert-list button')].map(button => button.scrollHeight - button.clientHeight),
+      }
+    })
+    assert.equal(visual.titleLines, 1)
+    assert.ok(visual.cards.every(overflow => overflow <= 1))
+    await page.getByLabel('筛选设备').fill('列头柜')
+    const originalPose = await pose(page)
+    const alertList = section.locator('.alert-list')
+    const directoryScroll = await page.locator('.floor-list').evaluate(element => { element.scrollTop = element.scrollHeight; return element.scrollTop })
+    const target = alertList.locator('[data-event-key="b-1"]')
+    const maxAlertScroll = await alertList.evaluate(element => { element.scrollTop = element.scrollHeight; return element.scrollTop })
+    assert.ok(maxAlertScroll > 0)
+    await page.evaluate(() => {
+      window.__gatePointer = []
+      document.addEventListener('pointerdown', event => {
+        if (event.target.closest('[data-event-key="b-1"]')) {
+          window.__gatePointer.push(document.querySelector('.alert-list')?.scrollTop ?? 0)
+        }
+      }, { capture: true, once: true })
+    })
+    await target.click()
+    const alertScroll = await page.evaluate(() => window.__gatePointer[0])
+    assert.ok(Number.isFinite(alertScroll) && alertScroll >= 0)
+    await page.locator('.work-host[data-page="second"]').waitFor()
+    assert.equal(await page.locator('.work-host').getAttribute('data-selected'), locB.nodeRef)
+    await shot(page, label + '-cross-floor')
+    await button(page.locator('.work-pages'), '返回').click()
+    await page.locator('.work-host[data-page="overview"]').waitFor()
+    await page.locator('.floor-status').waitFor({ state: 'hidden' })
+    assert.deepEqual(await pose(page), originalPose)
+    assert.equal(await alertList.evaluate(element => element.scrollTop), alertScroll)
+    assert.equal(await page.locator('.floor-list').evaluate(element => element.scrollTop), directoryScroll)
+    const downloaded = page.waitForEvent('download')
+    await page.locator('.inspection-download').click()
+    const csv = await downloaded
+    await csv.saveAs(join(evidence, label + '-inspection.csv'))
+    const bytes = readFileSync(await csv.path())
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf])
+    const text = bytes.toString('utf8')
+    assert.match(text, /66\.9/)
+    for (const forbidden of [locA.sceneId, locB.sceneId, sourceId, site.upstream.url, site.secret, r1.token, '/metrics/']) {
+      assert.equal(text.includes(forbidden), false, '组合 CSV 含敏感内容 ' + forbidden)
+    }
+    await shot(page, label + '-combined')
+    return page
+    } catch (error) {
+      await shot(page, label + '-failure')
+      console.log('G4-GATE combined failure ' + label + ' ' + JSON.stringify(await page.evaluate(() => {
+        const target = document.querySelector('[data-event-key="b-1"]')?.getBoundingClientRect()
+        const point = target ? [target.x + target.width / 2, target.y + target.height / 2] : []
+        const hit = point.length ? document.elementFromPoint(...point) : null
+        return {
+          page: document.querySelector('.work-host')?.getAttribute('data-page'),
+          target: target && { x: target.x, y: target.y, width: target.width, height: target.height }, point,
+          hit: hit && { tag: hit.tagName, className: hit.className, text: hit.textContent?.slice(0, 100) },
+          directoryScroll: document.querySelector('.floor-directory')?.scrollTop,
+          alertScroll: document.querySelector('.alert-list')?.scrollTop,
+        }
+      })))
+      throw error
+    }
+  }
+  const desktop = await combined({ width: 1920, height: 1080 }, '1080-combined')
+  await desktop.close()
+  const mobile = await combined({ width: 390, height: 844 }, '390-combined')
+
+  const combos = [
+    [{ history: true }, [true, false, false]],
+    [{ alertEvents: true }, [false, true, false]],
+    [{ inspectionExport: true }, [false, false, true]],
+    [{}, [false, false, false]],
+  ]
+  for (const [access, expected] of combos) {
+    const release = await site.data('POST', path + '/releases', { ...body, audience: { ...body.audience, ...access } })
+    const releaseLocA = release.document.multiScene.locations[0].deviceRef
+    const page = await open()
+    const capabilities = Promise.all([
+      page.waitForResponse(r => r.url().includes('/history/capability')),
+      page.waitForResponse(r => r.url().includes('/alert-events/capability')),
+      page.waitForResponse(r => r.url().includes('/capabilities')),
+    ])
+    await openReader(page, site, release, releaseLocA, { trend: false })
+    await capabilities
+    await page.locator('.floor-detail').waitFor()
+    assert.deepEqual([
+      await button(page, '历史趋势').count(),
+      await page.locator('.alert-events').count(),
+      await page.locator('.inspection-download').count(),
+    ], expected.map(Number), JSON.stringify(access))
+    await page.close()
+  }
+
+  let db = new DatabaseSync(join(site.dir, 'workspace.sqlite'))
+  db.prepare('UPDATE sources SET history_endpoint=NULL WHERE id=?').run(sourceId)
+  db.close()
+  await openReader(mobile, site, r1, locA.deviceRef, { trend: false, viewport: { width: 390, height: 844 } })
+  const noSourceCapability = await mobile.evaluate(async id => {
+    const response = await fetch('/api/work-releases/' + id + '/history/capability')
+    return { status: response.status, body: await response.json() }
+  }, r1.id)
+  t.diagnostic('G4-GATE no-source capability ' + JSON.stringify(noSourceCapability))
+  await mobile.locator('.floor-detail').waitFor()
+  await button(mobile, '历史趋势').click()
+  await mobile.waitForFunction(() => !document.querySelector('.history-open'), undefined, { timeout: 5000 })
+  assert.equal(await button(mobile, '历史趋势').count(), 0)
+  assert.equal(await mobile.locator('.alert-events').count(), 1)
+  assert.equal(await mobile.locator('.inspection-download').count(), 1)
+  const unavailable = await mobile.evaluate(async ({ releaseId, device }) => {
+    const query = new URLSearchParams({
+      device, metric: 'metric-1', from: '2027-01-01T00:00:00.000Z', to: '2027-01-01T04:00:00.000Z',
+      timeZone: 'Asia/Shanghai', intervalSeconds: '3600', aggregation: 'avg',
+    })
+    const response = await fetch('/api/work-releases/' + releaseId + '/history?' + query)
+    return { status: response.status, body: await response.json() }
+  }, { releaseId: r1.id, device: locA.deviceRef })
+  assert.equal(unavailable.status, 200)
+  assert.equal(unavailable.body.status, 'unavailable')
+  assert.deepEqual(unavailable.body.points, [])
+  assert.equal(unavailable.body.sampleCount, 0)
+  await shot(mobile, '390-no-history-source')
+
+  db = new DatabaseSync(join(site.dir, 'workspace.sqlite'))
+  db.prepare('UPDATE sources SET history_endpoint=? WHERE id=?').run(site.historyEndpoint, sourceId)
+  db.close()
+  const { dialog: lateDialog } = await openReader(mobile, site, r1, locA.deviceRef, { viewport: { width: 390, height: 844 } })
+  await site.upstream.patch({ delayMs: 1000 })
+  await button(lateDialog, '刷新').click()
+  assert.equal((await site.request('DELETE', 'work-releases/' + r1.id)).statusCode, 200)
+  await mobile.locator('.dcim-gate').filter({ hasText: '访问已失效' }).waitFor()
+  assert.equal(await lateDialog.count(), 0)
+  await shot(mobile, '390-revoked')
+  await mobile.close()
+
+  const expired = await site.data('POST', path + '/releases', {
+    ...body, audience: { ...body.audience, history: true, alertEvents: true, inspectionExport: true },
+  })
+  const expiredPage = await open()
+  const { dialog: expiredDialog } = await openReader(expiredPage, site, expired, expired.document.multiScene.locations[0].deviceRef, { viewport: { width: 1920, height: 1080 } })
+  db = new DatabaseSync(join(site.dir, 'workspace.sqlite'))
+  db.prepare('UPDATE work_releases SET expires=? WHERE id=?').run(Date.now() - 1000, expired.id)
+  db.close()
+  await button(expiredDialog, '刷新').click()
+  await expiredPage.locator('.dcim-gate').filter({ hasText: '访问已失效' }).waitFor()
+  await shot(expiredPage, '1080-expired')
+  await expiredPage.close()
+
+  for (const observation of observations) {
+    assert.equal(observation.table.tabIndex, 0, observation.label + ' 表格应可键盘聚焦滚动')
+    assert.equal(observation.table.role, 'region', observation.label + ' 表格应为命名滚动区域')
+    assert.equal(observation.table.theadPosition, 'sticky', observation.label + ' 表头应保持可见')
+  }
+  t.diagnostic('G4-GATE combined mobile/1080p, permission matrix, no-source, revoke and expiry observations: ' + JSON.stringify(observations))
 })

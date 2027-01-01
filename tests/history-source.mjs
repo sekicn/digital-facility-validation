@@ -9,11 +9,20 @@ export const defaultHistorySamples = () => [
   sample(0, 10), sample(30, 20), sample(30, 20), sample(60, 20), sample(180, 40), sample(300, 99),
   { deviceId: 'private', fieldPath: '/private', time: 'invalid', value: 'private' },
 ]
+const activeEvents = () => [
+  { key: 'a-1', deviceId: 'A', occurredAt: '2026-12-31T23:50:00.000Z', changedAt: '2026-12-31T23:55:00.000Z', severity: 'critical', state: 'active' },
+  { key: 'a-2', deviceId: 'A', occurredAt: '2026-12-31T23:51:00.000Z', changedAt: '2026-12-31T23:56:00.000Z', severity: 'warning', state: 'active' },
+  { key: 'b-1', deviceId: 'B', occurredAt: '2026-12-31T23:52:00.000Z', changedAt: '2026-12-31T23:57:00.000Z', severity: 'critical', state: 'active' },
+  { key: 'c-1', deviceId: 'C', occurredAt: '2026-12-31T23:53:00.000Z', changedAt: '2026-12-31T23:58:00.000Z', severity: 'warning', state: 'active' },
+  { key: 'private-1', deviceId: 'private-device', occurredAt: '2026-12-31T23:54:00.000Z', changedAt: '2026-12-31T23:59:00.000Z', severity: 'critical', state: 'active' },
+]
 
 export async function startHistorySource() {
   let mode = 'ok'
   let samples = defaultHistorySamples()
+  let events = activeEvents()
   let includeSamples = true
+  let includeEvents = true
   let delayMs = 0
   const historyCalls = []
   const server = createServer(async (req, res) => {
@@ -26,7 +35,9 @@ export async function startHistorySource() {
       const patch = JSON.parse(raw)
       if (patch.mode) mode = patch.mode
       if (patch.samples) samples = patch.samples
+      if (patch.events) events = patch.events
       if (patch.includeSamples !== undefined) includeSamples = patch.includeSamples
+      if (patch.includeEvents !== undefined) includeEvents = patch.includeEvents
       if (patch.delayMs !== undefined) delayMs = patch.delayMs
       return send(200, { ok: true })
     }
@@ -37,7 +48,7 @@ export async function startHistorySource() {
         { id: 'B', time: new Date().toISOString(), metrics: { temperature: 66.9 } },
         { id: 'C', time: new Date().toISOString(), metrics: { tankLevel: 32.4 } },
       ]
-      return send(200, { items, privateNote: 'not-for-publishing' })
+      return send(200, { items, ...(includeEvents ? { events } : {}), privateNote: 'not-for-publishing' })
     }
     if (url.pathname !== '/history') return send(404, {})
     historyCalls.push(Object.fromEntries(url.searchParams))
