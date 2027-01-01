@@ -35,7 +35,7 @@ export async function siteFixture(t, source = false, { configure, env = {} } = {
   await once(telemetry, 'listening')
   const url = 'http://127.0.0.1:' + telemetry.address().port + endpoint
   const dir = mkdtempSync(join(tmpdir(), 'site-template-'))
-  const settings = { ...env, OWNER_KEY: owner, STORAGE: dir, TEST_ENDPOINT: url, TEST_KEY: secret, POLL_MS: '2000' }
+  const settings = { OWNER_KEY: owner, STORAGE: dir, TEST_ENDPOINT: url, TEST_KEY: secret, POLL_MS: '2000', ...env }
   const app = await createApp(settings)
   configure?.(app, settings)
   const base = await app.listen({ host: '127.0.0.1', port: 0 })

@@ -1,34 +1,28 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { ArrowLeft, MapPin, MapPinOff, Search } from 'lucide-vue-next'
-import { labels, unavailable, type Readings } from '../../packages/data-contract'
+import { labels, type Readings } from '../../packages/data-contract'
 import { pageScene, type PublicLocation, type PublicPage } from '../../packages/project-contract'
 import { formatViewerValue, viewerStatusLabel } from './viewer-query'
 import { sceneManifest, workReadings, type WorkManifest, type WorkSceneView } from './work-release'
+import { buildMultiSceneAttention, filterMultiSceneDevices } from './multi-scene-attention'
 import WorkStage from './WorkStage.vue'
 
 const props = defineProps<{ doc:WorkManifest; values:Readings; status:string; prefix:string }>()
 const emit = defineEmits<{ revoke:[] }>()
 const pages = [props.doc.workPage!, ...(props.doc.additionalPages ?? [])]
-const locations = new Map(props.doc.multiScene!.locations.map(item=>[item.deviceRef,item]))
 const stage = ref<InstanceType<typeof WorkStage>>()
 const directory = ref<HTMLElement>()
 const current = shallowRef(props.doc)
 const page = computed(() => current.value.workPage!)
 const values = computed(() => workReadings(props.values,current.value.nodes))
 const filter = ref('')
+const attentionOnly = ref(false)
 const selected = ref('')
 const detail = ref('')
-const devices = computed(() => Object.entries(props.doc.cards).map(([id,card]) => {
-  const location = locations.get(id)
-  const floor = pages.find(item=>pageScene(item)===location?.sceneRef)
-  const reading = props.values[id] ?? unavailable('loading')
-  const name = card.displayAlias || card.title
-  const measurement = reading.value === null ? '—' : formatViewerValue(reading.value,card.precision) + ' ' + card.unit
-  return { id, name, card, reading, measurement, location, floor }
-}))
-const matches = computed(() => devices.value.filter(item =>
-  [item.name,item.id,item.floor?.name].join(' ').toLowerCase().includes(filter.value.trim().toLowerCase())))
+const devices = computed(() => buildMultiSceneAttention(props.doc, props.values, pages))
+const matches = computed(() => filterMultiSceneDevices(devices.value, filter.value, attentionOnly.value))
+const attentionCount = computed(() => devices.value.filter(item => item.event).length)
 const active = computed(() => devices.value.find(item=>item.id===detail.value))
 function select(id:string) {
   selected.value = id
@@ -37,7 +31,7 @@ function select(id:string) {
 function snapshot() {
   return {
     pageId:page.value.id, selected:selected.value, detail:detail.value,
-    filter:filter.value, scroll:directory.value?.scrollTop ?? 0, view:stage.value!.snapshot(),
+    filter:filter.value, attention:attentionOnly.value, scroll:directory.value?.scrollTop ?? 0, view:stage.value!.snapshot(),
   }
 }
 type Context = ReturnType<typeof snapshot>
@@ -85,7 +79,8 @@ async function navigate(intent:Intent) {
     const node = location?.nodeRef ?? back?.selected ?? ''
     if (node && !next.nodes.some(item=>item.id===node && (!location || item.bindingId===location.deviceRef)))
       throw Error('位置已失效')
-    if (scene !== current.value.sceneId) {
+    const sameScene = scene === current.value.sceneId
+    if (!sameScene) {
       progress.value = '正在载入模型'
       await stage.value!.prepare(next.nodes,signal)
     }
@@ -93,7 +88,8 @@ async function navigate(intent:Intent) {
     // History changes only at commit. A failed return can be retried from the same view.
     history.value = back ? history.value.slice(0,-1) : [...history.value.slice(-19),from]
     current.value = next
-    filter.value = back?.filter ?? ''
+    filter.value = back?.filter ?? (sameScene ? filter.value : '')
+    attentionOnly.value = back?.attention ?? (sameScene ? attentionOnly.value : false)
     await nextTick()
     if (signal.aborted) return
     selected.value = node
@@ -127,12 +123,18 @@ function goBack() {
   </nav>
   <div class="floor-reader">
     <aside class="floor-directory">
+      <button type="button" class="attention-toggle" :aria-pressed="attentionOnly" @click="attentionOnly = !attentionOnly">
+        当前异常 <small>{{ attentionCount }}</small>
+      </button>
       <h2>设备定位 <small>{{ matches.length }} / {{ devices.length }}</small></h2>
       <label><Search/><input type="search" v-model="filter" aria-label="筛选设备" placeholder="名称、授权编号或楼层"/></label>
       <div ref="directory" class="floor-list">
         <button v-for="item in matches" :key="item.id" :data-device="item.id" :aria-pressed="detail===item.id"
           @click="locate(item.id)">
           <span>{{ item.name }}</span><strong :class="{critical:item.reading.status==='critical'}">{{ item.measurement }}</strong>
+          <span v-for="(issue,index) in item.event?.issues ?? []" :key="index" class="floor-issue" :data-status="issue.value.status" :data-quality="issue.value.quality">
+            {{ issue.measurement }} · {{ issue.cause }}
+          </span>
           <small><MapPin v-if="item.location"/><MapPinOff v-else/>{{ item.floor?.name ?? item.floor?.id ?? '位置未配置' }} · {{ item.id }}</small>
         </button>
         <p v-if="!matches.length">没有匹配的设备</p>
@@ -140,8 +142,8 @@ function goBack() {
       <section v-if="active" class="floor-detail" :data-detail="active.id">
         <strong>{{ active.name }} · {{ active.id }}</strong>
         <span v-if="!active.location">位置未配置</span>
-        <span>{{ active.card.label }} · {{ labels[active.reading.quality] }} · {{ viewerStatusLabel(active.reading) }}</span>
-        <b :class="{critical:active.reading.status==='critical'}">{{ active.measurement }}</b>
+        <span class="quality" :data-quality="active.reading.quality">{{ active.card.label }} · {{ labels[active.reading.quality] }} · {{ viewerStatusLabel(active.reading) }}</span>
+        <b class="reading" :class="{critical:active.reading.status==='critical'}">{{ active.measurement }}</b>
         <span v-for="(field,index) in active.card.fields" :key="index">
           {{ field.label }} · {{ formatViewerValue(active.reading.fields?.[index]?.value ?? null,field.precision) }}
           {{ active.reading.fields?.[index]?.value == null ? '' : field.unit }}
@@ -172,6 +174,12 @@ small,.floor-detail span { font-size:13px; color:#a7bdd1; }
 .floor-list button { width:100%; height:auto; white-space:normal; display:grid; grid-template-columns:1fr auto; gap:6px; text-align:left; padding:12px; border-bottom:1px solid #24374a; }
 .floor-list button[aria-pressed=true] { background:#17394e; box-shadow:inset 3px 0 #55d6f5; }
 .floor-list small { grid-column:1/-1; }
+.floor-issue { grid-column:1/-1; color:#b7c9d9; font-size:13px; }
+.floor-issue[data-status=critical] { color:#ffa79f; }
+.floor-issue[data-status=warning] { color:#f2c879; }
+.attention-toggle { align-self:flex-start; display:flex; align-items:center; gap:8px; padding:7px 10px; border:1px solid #3b627c; border-radius:6px; background:#14283a; color:#bcecff; }
+.attention-toggle[aria-pressed=true] { border-color:#62daed; background:#17394e; }
+.attention-toggle small { margin-left:4px; }
 .floor-list svg { margin-right:4px; vertical-align:middle; }
 .floor-list strong,.floor-detail b { color:#90e5ff; }
 .floor-directory .critical { color:#ffa79f; }

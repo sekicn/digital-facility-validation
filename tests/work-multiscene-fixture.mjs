@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { siteFixture } from './site-template-fixture.mjs'
 import { copyPage, newWork } from '../apps/studio/work-layout.ts'
 
-export async function floorFixture(t, configure) {
-  const site = await siteFixture(t, false, { configure })
+export async function floorFixture(t, configure, options = {}) {
+  const site = await siteFixture(t, false, { ...options, configure })
   const { data, scene } = site
   async function floor(index, name, x) {
     const source = structuredClone(scene)
