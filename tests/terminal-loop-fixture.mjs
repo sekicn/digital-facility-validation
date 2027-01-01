@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { terminalFixture } from './terminal-fixture.mjs'
 
-export async function loopFixture(t) {
-  const fixture = await terminalFixture(t, { secondTitle: '机柜 B · 本机测试源' })
+export async function loopFixture(t, options = {}) {
+  const fixture = await terminalFixture(t, { ...options, secondTitle: '机柜 B · 本机测试源' })
   const { manage, scene } = fixture
   const bookmarks = [
     { name: '双柜全景', eye: [4, 4, 8], target: [1, 1, 0] },

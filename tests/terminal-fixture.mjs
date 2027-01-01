@@ -7,27 +7,38 @@ import { createApp } from '../apps/server/index.mjs'
 import { startTest } from '../apps/test-api/index.mjs'
 import { newWork } from '../apps/studio/work-layout.ts'
 
-export async function terminalFixture(t, { secondTitle = '私有机柜' } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'managed-terminal-'))
+export async function terminalFixture(t, { secondTitle = '私有机柜', ownerKey = randomUUID(), editorKey = randomUUID(), dir: customDir, keepDirectory = false } = {}) {
+  const dir = customDir ?? mkdtempSync(join(tmpdir(), 'managed-terminal-'))
   const upstream = await startTest()
-  const key = randomUUID()
-  const editor = randomUUID()
-  const app = await createApp({
+  const key = ownerKey
+  const editor = editorKey
+  const settings = {
     OWNER_KEY:key, EDITORS:JSON.stringify([{ id:'designer', key:editor }]), STORAGE:dir,
     TEST_ENDPOINT:upstream.url+'/devices', POLL_MS:'2000', TERMINAL_SESSION_MS:'6000',
-  })
+  }
+  let app = await createApp(settings)
   const streams = new Set()
-  app.addHook('onRequest', async (req,res) => {
-    if (!req.url.endsWith('/stream')) return
-    streams.add(res.raw)
-    res.raw.once('close', () => streams.delete(res.raw))
-  })
-  const base = await app.listen({host:'127.0.0.1',port:0})
+  function trackStreams() {
+    app.addHook('onRequest', async (req,res) => {
+      if (!req.url.endsWith('/stream')) return
+      streams.add(res.raw)
+      res.raw.once('close', () => streams.delete(res.raw))
+    })
+  }
+  trackStreams()
+  let base = await app.listen({host:'127.0.0.1',port:0})
+  async function restart() {
+    await app.close()
+    app = await createApp(settings)
+    trackStreams()
+    base = await app.listen({host:'127.0.0.1',port:0})
+    return base
+  }
   t.after(async () => {
     await app.close()
     upstream.server.closeAllConnections()
     await new Promise(resolve => upstream.server.close(resolve))
-    rmSync(dir,{recursive:true,force:true})
+    if (!keepDirectory) rmSync(dir,{recursive:true,force:true})
   })
   async function request(method, path, cookie = '', body, status = 200, headers = {}) {
     const response = await fetch(base+'/api/'+path, {
@@ -69,5 +80,5 @@ export async function terminalFixture(t, { secondTitle = '私有机柜' } = {}) 
   function issue(authorizedUntil = Date.now()+120000, id = release.id, status = 200) {
     return manage('POST','terminals',{release:id,label:'大厅东屏',authorizedUntil},status)
   }
-  return { dir, upstream, streams, base, request, manage, release, issue, publish, scene, editor, key }
+  return { dir, upstream, streams, base, request, manage, release, issue, publish, scene, editor, key, restart }
 }
